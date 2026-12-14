@@ -2,6 +2,7 @@ import { trackerName } from './trackerNames'
 import { useEffect, useRef } from 'react'
 import {
   LngLatBounds,
+  Marker,
   Map as MapLibreMap,
   NavigationControl,
   Popup,
@@ -16,7 +17,7 @@ type MapFeature = FeatureCollection<Geometry, Record<string, string | number | n
 
 type MapViewProps = {
   data: MapFeature
-  fitKey: number
+  fitKey: number | string
   fitGeometry?: Geometry
 }
 
@@ -113,7 +114,7 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
         id: 'trace-points',
         type: 'circle',
         source: 'trace-data',
-        filter: ['==', ['geometry-type'], 'Point'],
+        filter: ['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'kind'], 'heat']],
         paint: {
           'circle-radius': 7,
           'circle-color': [
@@ -184,6 +185,23 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
     const source = map.getSource('trace-data') as GeoJSONSource | undefined
     source?.setData(data ?? emptyData)
   }, [data, fitGeometry])
+
+  // MapLibre circle layers only support solid strokes.
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    const markers: Marker[] = []
+    for (const { properties, geometry } of data.features) {
+      if (properties.kind !== 'heat' || geometry.type !== 'Point') continue
+      const [lon, lat] = geometry.coordinates
+      const element = document.createElement('div')
+      element.className = properties.active ? 'visit-area active' : 'visit-area'
+      const size = Math.min(140, 60 * Math.sqrt(Number(properties.visits)))
+      element.style.width = element.style.height = `${size}px`
+      markers.push(new Marker({ element }).setLngLat([lon, lat]).addTo(map))
+    }
+    return () => markers.forEach(marker => marker.remove())
+  }, [data])
 
   useEffect(() => {
     const map = mapRef.current

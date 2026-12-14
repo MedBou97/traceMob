@@ -1,7 +1,9 @@
+import { api, ApiError } from './api'
+import { Heatmap } from './Heatmap'
 import { trackerName } from './trackerNames'
 import { MovementLegend, MovementSummary } from './Movement'
 import { segmentDetails, type Segment } from './transport'
-import { CalendarDays, ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Users, MapPinCheck, LogOut } from 'lucide-react'
+import { ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Flame, MapPinCheck, LogOut } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { Feature, FeatureCollection, Geometry } from 'geojson'
 
@@ -41,14 +43,6 @@ type PlaybackPoint = {
   point_geojson: Geometry
 }
 
-type CoPresence = {
-  user_a: string
-  pos_a: Geometry
-  user_b: string | null
-  pos_b: Geometry | null
-  distance_meters: number | null
-}
-
 type DwellPoint = {
   cluster_id: number
   arrived_at: string
@@ -62,47 +56,10 @@ type Session = {
   username: string
 }
 
-type View = 'latest' | 'trips' | 'playback' | 'presence' | 'dwell'
+type View = 'latest' | 'trips' | 'playback' | 'heat' | 'dwell'
 type Properties = Record<string, string | number | null>
 type MapFeature = Feature<Geometry, Properties>
 type MapData = FeatureCollection<Geometry, Properties>
-
-class ApiError extends Error {
-  readonly status: number
-
-  constructor(
-    message: string,
-    status: number,
-  ) {
-    super(message)
-    this.status = status
-  }
-}
-
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    ...init,
-    credentials: 'same-origin',
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  })
-
-  if (response.status === 204) return undefined as T
-  const payload = (await response.json().catch(() => null)) as
-    | { error?: string }
-    | T
-    | null
-  if (!response.ok) {
-    const message =
-      payload && typeof payload === 'object' && 'error' in payload
-        ? payload.error
-        : `Request failed (${response.status})`
-    throw new ApiError(message ?? `Request failed (${response.status})`, response.status)
-  }
-  return payload as T
-}
 
 const dateOptions = { day: '2-digit', month: '2-digit', year: '2-digit' } as const
 const tripDate = new Intl.DateTimeFormat('en-GB', { ...dateOptions, timeZone: 'Europe/Istanbul' })
@@ -112,49 +69,6 @@ function displayDateTime(value: string, seconds = false) {
   const date = new Date(value)
   const time = date.toLocaleTimeString('en-GB', { timeStyle: seconds ? 'medium' : 'short' })
   return `${localDate.format(date)} ${time}`
-}
-
-function localDateTime(date: Date) {
-  return displayDateTime(date.toISOString())
-}
-
-function parseDateTime(value: string) {
-  const match = /^(\d{2})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2})$/.exec(value)
-  if (!match) return null
-  const [, day, month, year, hour, minute] = match
-  const iso = `20${year}-${month}-${day}T${hour}:${minute}`
-  const date = new Date(iso)
-  // Reject dates that JavaScript rolls into the next month, like 31 April.
-  return Number.isFinite(date.getTime()) && localDateTime(date) === value ? { date, iso } : null
-}
-
-function DateTimeField({ label, value, onChange }: {
-  label: string
-  value: string
-  onChange: (value: string) => void
-}) {
-  const parsed = parseDateTime(value)
-  return (
-    <div className="field">
-      <label>
-        {label}
-        <input className="control mt-2 pr-12" type="text" placeholder="dd/mm/yy hh:mm"
-          aria-invalid={!parsed} value={value} maxLength={14}
-          onChange={event => onChange(event.target.value)} />
-      </label>
-      <span className="calendar-picker">
-        <CalendarDays size={18} />
-        <input type="datetime-local" aria-label={`${label} calendar`}
-          min="2000-01-01T00:00" max="2099-12-31T23:59" value={parsed?.iso ?? ''}
-          onClick={event => event.currentTarget.showPicker?.()}
-          onChange={event => {
-            const input = event.currentTarget
-            if (input.validity.valid) onChange(input.value ? displayDateTime(input.value) : '')
-          }} />
-      </span>
-      {!parsed && <small>Enter a valid date and time as dd/mm/yy hh:mm.</small>}
-    </div>
-  )
 }
 
 function feature(geometry: Geometry, properties: Properties = {}): MapFeature {
@@ -173,7 +87,7 @@ const views = {
   latest: { title: 'Latest positions', icon: LocateFixed, description: 'See the last recorded location for each person.' },
   trips: { title: 'Daily trips', icon: Route, description: 'Explore daily routes, distances and GPS samples.' },
   playback: { title: 'Playback', icon: CirclePlay, description: 'Choose a daily trip to replay or scrub through its route.' },
-  presence: { title: 'Co-presence', icon: Users, description: 'Find people who were near each other at a specific time.' },
+  heat: { title: 'Heatmap', icon: Flame, description: 'Larger circles show more visits. The darker circle shows the selected stop.' },
   dwell: { title: 'Dwell points', icon: MapPinCheck, description: 'Explore places where someone may have stopped.' },
 }
 
@@ -198,9 +112,6 @@ function App() {
   const [playbackIndex, setPlaybackIndex] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackTrip, setPlaybackTrip] = useState<Trip | null>(null)
-  const [presenceTime, setPresenceTime] = useState(() => localDateTime(new Date()))
-  const [presenceRadius, setPresenceRadius] = useState('100')
-  const [presence, setPresence] = useState<CoPresence[] | null>(null)
   const [dwellRadius, setDwellRadius] = useState('100')
   const [searchedDwells, setSearchedDwells] = useState(false)
   const [dwells, setDwells] = useState<DwellPoint[]>([])
@@ -302,7 +213,6 @@ function App() {
       setUsers([])
       setLatest([])
       selectPerson('')
-      setPresence(null)
       setDwells([])
       setSearchedDwells(false)
     }
@@ -348,45 +258,6 @@ function App() {
       )
       if (!result.length) setError('No playback positions available for this trip.')
       setPlayback(result)
-    } catch (reason) {
-      showError(reason)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function loadPresence(latestOverlap = false) {
-    let timestamp = parseDateTime(presenceTime)?.date
-    const radius = Number(presenceRadius)
-    if (!Number.isFinite(radius) || radius <= 0) {
-      setError('Choose a valid time and a positive radius.')
-      return
-    }
-
-    setLoading(true)
-    setError('')
-    try {
-      setPresence(null)
-      if (latestOverlap) {
-        const overlap = await api<{ timestamp: string | null }>('/co-presence/latest-overlap')
-        if (!overlap.timestamp) {
-          setError('No two trackers reported within five minutes of each other.')
-          return
-        }
-        timestamp = new Date(overlap.timestamp)
-        setPresenceTime(localDateTime(timestamp))
-      }
-      if (!timestamp) {
-        setError('Enter a valid date and time.')
-        return
-      }
-      const query = new URLSearchParams({
-        timestamp: timestamp.toISOString(),
-        radius: String(radius),
-      })
-      const result = await api<CoPresence[]>(`/co-presence?${query}`)
-      setPresence(result)
-      setFitKey((current) => current + 1)
     } catch (reason) {
       showError(reason)
     } finally {
@@ -454,17 +325,6 @@ function App() {
       }
       return { type: 'FeatureCollection', features }
     }
-    if (view === 'presence') {
-      const positions = new Map<string, Geometry>()
-      for (const pair of presence ?? []) {
-        positions.set(pair.user_a, pair.pos_a)
-        if (pair.pos_b && pair.user_b) positions.set(pair.user_b, pair.pos_b)
-      }
-      return {
-        type: 'FeatureCollection',
-        features: Array.from(positions, ([user, point]) => feature(point, { kind: 'position', user })),
-      }
-    }
     if (view === 'dwell') {
       return {
         type: 'FeatureCollection',
@@ -478,12 +338,11 @@ function App() {
       }
     }
     return emptyMapData
-  }, [currentPlayback, dwells, latest, playbackTrip, presence, segments, selectedTrip, selectedUser, view])
-
-  const pairCount = presence?.filter(pair => pair.user_b).length ?? 0
+  }, [currentPlayback, dwells, latest, playbackTrip, segments, selectedTrip, selectedUser, view])
 
   function selectPerson(id: string) {
     if (id !== selectedUser) {
+      setError('')
       setSelectedUser(id)
       setTrips(null)
       setPlaybackTrip(null)
@@ -569,14 +428,17 @@ function App() {
         <main className="content">
           <div className="page-heading">
             <div><h1>{views[view].title}</h1><p>{views[view].description}</p></div>
-            <button className={secondaryButtonClass} onClick={() => setFitKey(key => key + 1)} disabled={!mapData.features.length}>
+            <button className={secondaryButtonClass} onClick={() => setFitKey(key => key + 1)} disabled={view !== 'heat' && !mapData.features.length}>
               <LocateFixed size={16} />Fit map
             </button>
           </div>
+          {view === 'heat' ? (
+            <Heatmap users={users} person={selectedUser} selectPerson={selectPerson}
+              fitKey={fitKey} error={error} onError={showError} />
+          ) : (
           <div className="explorer">
             <section className="card controls" aria-label="Map controls">
               <h2>{view === 'latest' ? 'People' : view === 'playback' ? 'Daily trips' : 'Search options'}</h2>
-              {view !== 'presence' && (
                 <label className={labelClass}>
                   {view === 'latest' ? 'Show location for' : 'Person'}
                   <select
@@ -592,7 +454,6 @@ function App() {
                     ))}
                   </select>
                 </label>
-              )}
 
               {view === 'latest' && (
                 <div className="grid gap-2">
@@ -653,49 +514,6 @@ function App() {
                 </>
               )}
 
-              {view === 'presence' && (
-                <div className="flex flex-col gap-3">
-                  <fieldset disabled={loading} className="grid gap-3">
-                    <DateTimeField label="At time" value={presenceTime} onChange={value => {
-                      setPresenceTime(value)
-                      setPresence(null)
-                      setError('')
-                    }} />
-                    <label className={labelClass}>Nearby radius (meters)
-                      <input className={fieldClass} type="number" min="1" value={presenceRadius}
-                        onChange={event => {
-                          setPresenceRadius(event.target.value)
-                          setPresence(null)
-                          setError('')
-                        }} />
-                    </label>
-                  </fieldset>
-                  <p>Positions are estimated from readings within 5 minutes before or after the selected time.</p>
-                  <button className={primaryButtonClass} disabled={loading} onClick={() => void loadPresence()}>
-                    {loading ? 'Checking…' : 'Check co-presence'}
-                  </button>
-                  <button className={secondaryButtonClass} disabled={loading} onClick={() => void loadPresence(true)}>
-                    Check latest overlap
-                  </button>
-                  <p>Latest overlap checks when two trackers last reported within 5 minutes of each other.</p>
-                  {presence && (
-                    <p role="status">
-                      {presence.length === 0 ? 'No readings near this time. Try the latest overlap.'
-                        : mapData.features.length === 1 ? 'Only one tracker reported near this time.'
-                        : `${mapData.features.length} trackers · ${pairCount} nearby ${pairCount === 1 ? "pair" : "pairs"} within ${presenceRadius} m`}
-                    </p>
-                  )}
-                  <div className="flex flex-col gap-2">
-                    {presence?.map((pair) => (
-                      <div className={resultCardClass} key={JSON.stringify([pair.user_a, pair.user_b])}>
-                        <strong>{trackerName(pair.user_a)}{pair.user_b ? ` · ${trackerName(pair.user_b)}` : mapData.features.length > 1 ? ' · no nearby match' : ''}</strong>
-                        {pair.distance_meters !== null && <span className="text-[var(--muted)]">{pair.distance_meters} m apart</span>}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               {view === 'dwell' && (
                 <div className="flex flex-col gap-3">
                   <p className="text-xs leading-relaxed text-[var(--muted)]">Find possible stops lasting at least 5 minutes, with 3 or more readings and no gap over 10 minutes.</p>
@@ -754,6 +572,7 @@ function App() {
               )}
             </div>
           </div>
+          )}
         </main>
       </div>
     </div>

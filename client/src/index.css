@@ -92,13 +92,6 @@ p[role=alert] { color: #982d28; }
   .map { height: max(350px, 52dvh); }
 }
 
-.field:has(.calendar-picker) { position: relative; }
-.field input[type=text] { padding-right: 44px; }
-.calendar-picker { position: absolute; top: 28px; right: 1px; width: 40px; height: 39px; display: grid; place-items: center; color: var(--teal); }
-.calendar-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.calendar-picker:focus-within { outline: 2px solid var(--teal); border-radius: 6px; }
-.field small { color: #982d28; }
-
 .map-panel { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 .timeline { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 14px; margin-top: 10px; padding: 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .timeline button { grid-row: span 2; min-width: 76px; }
@@ -157,3 +150,20 @@ p[role=alert] { color: #982d28; }
 .movement-summary > span > span:first-of-type { margin-left: auto; }
 .movement-summary > span > span:last-child { min-width: 56px; text-align: right; }
 .movement-summary small { color: var(--muted); font-size: 11px; }
+
+.heat-panel { min-height: 320px; }
+.heat-panel .map { min-height: 210px; height: auto; }
+.heat-person { position: absolute; top: 12px; left: 12px; width: min(205px, calc(100% - 80px)); box-shadow: 0 2px 8px #112b2326; }
+.heat-panel .timeline span:last-child { max-width: 45vw; overflow-wrap: anywhere; }
+
+.visit-area {
+  border: 2px dashed #ea750d;
+  border-radius: 50%;
+  background: rgb(251 146 60 / 10%);
+  pointer-events: none;
+}
+.visit-area.active {
+  border: 3px dashed #c2410c;
+  background: rgb(249 115 22 / 22%);
+  z-index: 1;
+}
