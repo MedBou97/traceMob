@@ -75,6 +75,7 @@ function fitData(map: MapLibreMap, data: MapFeature, fitGeometry?: Geometry) {
 
 export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const popupRef = useRef<Popup | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const latestDataRef = useRef(data)
   const fitGeometryRef = useRef(fitGeometry)
@@ -102,9 +103,9 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
         source: 'trace-data',
         filter: ['==', ['geometry-type'], 'LineString'],
         paint: {
-          'line-color': '#126854',
+          'line-color': ['coalesce', ['get', 'color'], '#126854'],
           'line-width': 4,
-          'line-opacity': 0.8,
+          'line-opacity': 0.95,
         },
       })
       map.addLayer({
@@ -117,6 +118,8 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
           'circle-color': [
             'match',
             ['get', 'kind'],
+            'segment',
+            ['get', 'color'],
             'current',
             '#c55437',
             'dwell',
@@ -127,8 +130,13 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
           'circle-stroke-width': 2,
         },
       })
-      map.on('click', 'trace-points', (event) => {
-        const properties = event.features?.[0]?.properties
+      map.on('click', (event) => {
+        const { x, y } = event.point
+        const hits = map.queryRenderedFeatures([[x - 4, y - 4], [x + 4, y + 4]], {
+          layers: ['trace-points', 'trace-lines'],
+        })
+        const properties = hits[0]?.properties
+        if (!properties || (!properties.details && hits[0].layer.id === 'trace-lines')) return
         const name = properties?.user
         const kind = properties?.kind
         const label =
@@ -140,8 +148,16 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
                 ? `${properties?.duration ?? 'Candidate'} min stop`
                 : 'Location'
         const content = document.createElement('div')
-        content.textContent = label
-        new Popup().setLngLat(event.lngLat).setDOMContent(content).addTo(map)
+        content.style.whiteSpace = 'pre-line'
+        content.textContent = properties.details ?? label
+        popupRef.current?.remove()
+        popupRef.current = new Popup().setLngLat(event.lngLat).setDOMContent(content).addTo(map)
+      })
+      map.on('mousemove', 'trace-lines', event => {
+        if (event.features?.[0]?.properties.details) map.getCanvas().style.cursor = 'pointer'
+      })
+      map.on('mouseleave', 'trace-lines', () => {
+        map.getCanvas().style.cursor = ''
       })
       map.on('mouseenter', 'trace-points', () => {
         map.getCanvas().style.cursor = 'pointer'
@@ -159,6 +175,7 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
   }, [])
 
   useEffect(() => {
+    popupRef.current?.remove()
     fitGeometryRef.current = fitGeometry
     latestDataRef.current = data
     const map = mapRef.current

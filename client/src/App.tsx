@@ -1,3 +1,5 @@
+import { MovementLegend, MovementSummary } from './Movement'
+import { segmentDetails, type Segment } from './transport'
 import { CalendarDays, ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Users, MapPinCheck, LogOut } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { Feature, FeatureCollection, Geometry } from 'geojson'
@@ -189,6 +191,8 @@ function App() {
   const [view, setView] = useState<View>('latest')
   const [trips, setTrips] = useState<Trip[] | null>(null)
   const [selectedTrip, setSelectedTrip] = useState<Trip | null>(null)
+  const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null } | null>(null)
+  const segments = profile?.trip === selectedTrip ? profile.segments : undefined
   const [playback, setPlayback] = useState<PlaybackPoint[]>([])
   const [playbackIndex, setPlaybackIndex] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
@@ -251,6 +255,23 @@ function App() {
     }
     setError(reason instanceof Error ? reason.message : 'Something went wrong')
   }
+
+  useEffect(() => {
+    if (view !== 'trips' || !session || !selectedUser || !selectedTrip) return
+    const controller = new AbortController()
+    // trip_day is Istanbul midnight, which falls on the previous UTC date.
+    const date = new Date(selectedTrip.trip_day).toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' })
+    api<Segment[]>(`/users/${encodeURIComponent(selectedUser)}/speed-profile?date=${date}`, {
+      signal: controller.signal,
+    }).then(result => {
+      if (!controller.signal.aborted) setProfile({ trip: selectedTrip, segments: result })
+    }).catch((reason: unknown) => {
+      if (controller.signal.aborted) return
+      setProfile({ trip: selectedTrip, segments: null })
+      if (reason instanceof ApiError && reason.status === 401) showError(reason)
+    })
+    return () => controller.abort()
+  }, [view, session, selectedUser, selectedTrip])
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -412,16 +433,18 @@ function App() {
       }
     }
     if (view === 'trips' && selectedTrip) {
-      return {
-        type: 'FeatureCollection',
-        features: [
-          feature(selectedTrip.geojson, {
-            kind: 'trip',
-            date: selectedTrip.trip_day,
-            distance: selectedTrip.distance_km,
-          }),
-        ],
+      if (!segments?.length) {
+        return { type: 'FeatureCollection', features: [feature(selectedTrip.geojson, { color: '#94a3b8' })] }
       }
+      const features = segments.map(segment => {
+        const [start, end] = segment.geojson.coordinates
+        // A zero-length line has no clickable area.
+        const geometry: Geometry = start[0] === end[0] && start[1] === end[1]
+          ? { type: 'Point', coordinates: start }
+          : segment.geojson
+        return feature(geometry, segmentDetails(segment))
+      })
+      return { type: 'FeatureCollection', features }
     }
     if (view === 'playback' && playbackTrip) {
       const features = [feature(playbackTrip.geojson, { kind: 'trip' })]
@@ -454,7 +477,7 @@ function App() {
       }
     }
     return emptyMapData
-  }, [currentPlayback, dwells, latest, playbackTrip, presence, selectedTrip, selectedUser, view])
+  }, [currentPlayback, dwells, latest, playbackTrip, presence, segments, selectedTrip, selectedUser, view])
 
   const pairCount = presence?.filter(pair => pair.user_b).length ?? 0
 
@@ -464,6 +487,7 @@ function App() {
       setTrips(null)
       setPlaybackTrip(null)
       if (id && view === 'playback') void loadTrips(id)
+      setProfile(null)
       setSelectedTrip(null)
       setPlayback([])
       setPlaybackIndex(0)
@@ -616,6 +640,12 @@ function App() {
                           {view === 'playback' && <CirclePlay size={18} />}
                         </strong>
                         <span className="text-[var(--muted)]">{trip.distance_km} km · {trip.ping_count} points</span>
+                        {view === 'trips' && selectedTrip === trip && (
+                          segments === undefined ? <span>Loading movement estimates…</span>
+                            : segments === null ? <span>Movement estimates unavailable. Showing the daily route.</span>
+                            : !segments.length ? <span>No readings within 10 minutes of each other. Showing the daily route.</span>
+                            : <MovementSummary segments={segments} />
+                        )}
                       </button>
                     ))}
                   </div>
@@ -699,8 +729,9 @@ function App() {
             <div className="map-panel">
               <section className="card map" aria-label="Location map">
                 <Suspense fallback={<div className="absolute inset-0 grid place-items-center text-[13px] text-[var(--muted)]">Loading map…</div>}>
-                  <MapView data={mapData} fitKey={fitKey} fitGeometry={view === 'playback' ? playbackTrip?.geojson : undefined} />
+                  <MapView data={mapData} fitKey={fitKey} fitGeometry={view === 'playback' ? playbackTrip?.geojson : view === 'trips' ? selectedTrip?.geojson : undefined} />
                 </Suspense>
+                {view === 'trips' && !!segments?.length && <MovementLegend />}
               </section>
               {view === 'playback' && currentPlayback && (
                 <section className="card timeline" aria-label="Trip playback">

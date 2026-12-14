@@ -135,3 +135,25 @@ p[role=alert] { color: #982d28; }
     .timeline { margin-top: 6px; padding: 8px; }
   }
 }
+
+.movement-key {
+  position: absolute;
+  left: 12px;
+  bottom: 34px;
+  max-width: calc(100% - 24px);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #fffffff5;
+  box-shadow: 0 2px 8px #112b2326;
+  font-size: 12px;
+  font-weight: 600;
+}
+.movement-key span, .movement-summary > span { display: flex; gap: 6px; align-items: center; }
+.movement-key i, .movement-summary i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.movement-summary { display: grid; gap: 6px; margin-top: 6px; padding-top: 9px; border-top: 1px solid #cbded3; font-size: 12px; font-variant-numeric: tabular-nums; }
+.movement-summary > span > span:first-of-type { margin-left: auto; }
+.movement-summary > span > span:last-child { min-width: 56px; text-align: right; }
+.movement-summary small { color: var(--muted); font-size: 11px; }

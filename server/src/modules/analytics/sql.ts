@@ -47,7 +47,7 @@ ORDER BY start_time DESC;
 
 /**
  * Select one sample per timestamp (lowest accuracy value wins), then
- * calculate speed for consecutive samples at most 180 seconds apart.
+ * calculate speed for consecutive samples at most 10 minutes apart.
  * The API's date is interpreted in the Europe/Istanbul calendar.
  */
 export const speedProfileSql = `
@@ -81,7 +81,7 @@ valid_segments AS (
   FROM ordered_points
   WHERE prev_geom IS NOT NULL
     AND recorded_at - prev_time
-        BETWEEN INTERVAL '1 second' AND INTERVAL '180 seconds'
+        BETWEEN INTERVAL '1 second' AND INTERVAL '10 minutes'
 ),
 temporal_segments AS (
   SELECT
@@ -100,11 +100,13 @@ calculated AS (
     segment_start,
     segment_end,
     ST_MakeLine(prev_geom, geom) AS segment_geom,
+    length(segment_trajectory)::float AS distance_meters,
     ROUND((minValue(speed(segment_trajectory)) * 3.6)::numeric, 2)::float AS speed_kmh
   FROM temporal_segments
 )
 SELECT
   speed_kmh,
+  distance_meters,
   segment_start,
   segment_end,
   CASE
