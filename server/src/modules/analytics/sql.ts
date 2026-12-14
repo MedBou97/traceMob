@@ -118,39 +118,72 @@ FROM calculated
 ORDER BY segment_start;
 `;
 
-/* returns user at a specific timestamp and nearby users if there are any within the given radius */
-export const coPresenceSql = `
-WITH positions AS (
-  SELECT
-    user_id,
-    valueAtTimestamp(trajectory, $1::timestamptz) AS current_geom
-  FROM v_user_trajectories
-  WHERE startTimestamp(trajectory) <= $1::timestamptz
-    AND endTimestamp(trajectory) >= $1::timestamptz
-),
-user_positions AS (
-  SELECT *
-  FROM positions
-  WHERE current_geom IS NOT NULL
+// A change of tracker in time order identifies the closest preceding
+// reading from another tracker. Return a minute the dashboard can display.
+export const latestOverlapSql = `
+WITH readings AS (
+  SELECT user_id, recorded_at,
+    lag(user_id) OVER w AS previous_user,
+    lag(recorded_at) OVER w AS previous_time
+  FROM raw_locations
+  WINDOW w AS (ORDER BY recorded_at, user_id)
 )
-SELECT
-  a.user_id AS user_a,
-  ST_AsGeoJSON(a.current_geom)::json AS pos_a,
-  b.user_id AS user_b,
-  ST_AsGeoJSON(b.current_geom)::json AS pos_b,
-  ROUND(
-    ST_Distance(a.current_geom::geography, b.current_geom::geography)::numeric,
-    1
-  )::float AS distance_meters
-FROM user_positions AS a
-LEFT JOIN user_positions AS b
-  ON a.user_id < b.user_id
- AND ST_DWithin(
-   a.current_geom::geography,
-   b.current_geom::geography,
-   $2::double precision
- )
-ORDER BY a.user_id, b.user_id;
+SELECT date_trunc('minute', max(recorded_at)) AS timestamp
+FROM readings
+WHERE user_id <> previous_user
+  AND recorded_at - previous_time <= interval '5 minutes';
+`;
+
+// Estimate positions only from nearby samples. This also covers single
+// readings and times just outside the daily trajectory boundaries.
+export const coPresenceSql = `
+WITH samples AS (
+  SELECT DISTINCT ON (user_id, recorded_at >= $1::timestamptz)
+    user_id, geom, recorded_at
+  FROM raw_locations
+  WHERE recorded_at BETWEEN $1::timestamptz - interval '5 minutes'
+                        AND $1::timestamptz + interval '5 minutes'
+  ORDER BY user_id, recorded_at >= $1::timestamptz,
+           abs(extract(epoch FROM recorded_at - $1::timestamptz)), accuracy, id
+),
+ordered AS (
+  SELECT user_id, geom, recorded_at,
+    lead(geom) OVER w AS next_geom,
+    lead(recorded_at) OVER w AS next_time
+  FROM samples
+  WINDOW w AS (PARTITION BY user_id ORDER BY recorded_at)
+),
+positions AS (
+  SELECT DISTINCT ON (user_id) user_id,
+    CASE WHEN next_time IS NULL THEN geom
+      WHEN next_time = $1::timestamptz THEN next_geom
+      ELSE ST_LineInterpolatePoint(ST_MakeLine(geom, next_geom),
+        (extract(epoch FROM $1::timestamptz - recorded_at) /
+         extract(epoch FROM next_time - recorded_at))::float)
+    END AS geom
+  FROM ordered
+  ORDER BY user_id, recorded_at
+),
+pairs AS (
+  SELECT a.user_id AS user_a, b.user_id AS user_b,
+    a.geom AS pos_a, b.geom AS pos_b,
+    round(ST_Distance(a.geom::geography, b.geom::geography)::numeric, 1)::float AS distance_meters
+  FROM positions a JOIN positions b ON a.user_id < b.user_id
+    AND ST_DWithin(a.geom::geography, b.geom::geography, $2::float)
+),
+results AS (
+  SELECT * FROM pairs
+  UNION ALL
+  SELECT user_id, NULL, geom, NULL, NULL
+  FROM positions p
+  WHERE NOT EXISTS (
+    SELECT 1 FROM pairs WHERE p.user_id IN (user_a, user_b)
+  )
+)
+SELECT user_a, user_b, ST_AsGeoJSON(pos_a)::json AS pos_a,
+  ST_AsGeoJSON(pos_b)::json AS pos_b, distance_meters
+FROM results
+ORDER BY distance_meters, user_a, user_b;
 `;
 
 /** Generate sampled positions/speeds; input step must be positive. */

@@ -13,6 +13,7 @@ import {
   coPresenceSql,
   dwellPointsSql,
   latestPositionsSql,
+  latestOverlapSql,
   listUserTripsSql,
   listUsersSql,
   playbackSql,
@@ -47,6 +48,11 @@ export async function getSpeedProfile(
     query.date ?? null
   ]);
   return rows;
+}
+
+export async function getLatestOverlap(db: Pool) {
+  const { rows } = await db.query<{ timestamp: Date | null }>(latestOverlapSql);
+  return rows[0];
 }
 
 export async function getCoPresence(

@@ -198,7 +198,7 @@ function App() {
   const [playbackEnd, setPlaybackEnd] = useState(() => localDateTime(new Date()))
   const [presenceTime, setPresenceTime] = useState(() => localDateTime(new Date()))
   const [presenceRadius, setPresenceRadius] = useState('100')
-  const [presence, setPresence] = useState<CoPresence[]>([])
+  const [presence, setPresence] = useState<CoPresence[] | null>(null)
   const [dwellRadius, setDwellRadius] = useState('100')
   const [searchedDwells, setSearchedDwells] = useState(false)
   const [dwells, setDwells] = useState<DwellPoint[]>([])
@@ -288,7 +288,7 @@ function App() {
       setLatest([])
       setTrips([])
       setPlayback([])
-      setPresence([])
+      setPresence(null)
       setDwells([])
       setSearchedDwells(false)
     }
@@ -343,10 +343,10 @@ function App() {
     }
   }
 
-  async function loadPresence() {
-    const timestamp = parseDateTime(presenceTime)?.date
+  async function loadPresence(latestOverlap = false) {
+    let timestamp = parseDateTime(presenceTime)?.date
     const radius = Number(presenceRadius)
-    if (!timestamp || !Number.isFinite(radius) || radius <= 0) {
+    if (!Number.isFinite(radius) || radius <= 0) {
       setError('Choose a valid time and a positive radius.')
       return
     }
@@ -354,6 +354,20 @@ function App() {
     setLoading(true)
     setError('')
     try {
+      setPresence(null)
+      if (latestOverlap) {
+        const overlap = await api<{ timestamp: string | null }>('/co-presence/latest-overlap')
+        if (!overlap.timestamp) {
+          setError('No two trackers reported within five minutes of each other.')
+          return
+        }
+        timestamp = new Date(overlap.timestamp)
+        setPresenceTime(localDateTime(timestamp))
+      }
+      if (!timestamp) {
+        setError('Enter a valid date and time.')
+        return
+      }
       const query = new URLSearchParams({
         timestamp: timestamp.toISOString(),
         radius: String(radius),
@@ -442,14 +456,15 @@ function App() {
       }
     }
     if (view === 'presence') {
-      const features: MapFeature[] = []
-      for (const pair of presence) {
-        features.push(feature(pair.pos_a, { kind: 'position', user: pair.user_a }))
-        if (pair.pos_b && pair.user_b) {
-          features.push(feature(pair.pos_b, { kind: 'position', user: pair.user_b }))
-        }
+      const positions = new Map<string, Geometry>()
+      for (const pair of presence ?? []) {
+        positions.set(pair.user_a, pair.pos_a)
+        if (pair.pos_b && pair.user_b) positions.set(pair.user_b, pair.pos_b)
       }
-      return { type: 'FeatureCollection', features }
+      return {
+        type: 'FeatureCollection',
+        features: Array.from(positions, ([user, point]) => feature(point, { kind: 'position', user })),
+      }
     }
     if (view === 'dwell') {
       return {
@@ -465,6 +480,8 @@ function App() {
     }
     return emptyMapData
   }, [currentPlayback, dwells, latest, playback, presence, selectedTrip, selectedUser, view])
+
+  const pairCount = presence?.filter(pair => pair.user_b).length ?? 0
 
   function selectPerson(id: string) {
     if (id !== selectedUser) {
@@ -646,18 +663,40 @@ function App() {
 
               {view === 'presence' && (
                 <div className="flex flex-col gap-3">
-                  <DateTimeField label="At time" value={presenceTime} onChange={setPresenceTime} />
-                  <label className={labelClass}>Nearby radius (meters)<input className={fieldClass} type="number" min="1" value={presenceRadius} onChange={(event) => setPresenceRadius(event.target.value)} /></label>
+                  <fieldset disabled={loading} className="grid gap-3">
+                    <DateTimeField label="At time" value={presenceTime} onChange={value => {
+                      setPresenceTime(value)
+                      setPresence(null)
+                      setError('')
+                    }} />
+                    <label className={labelClass}>Nearby radius (meters)
+                      <input className={fieldClass} type="number" min="1" value={presenceRadius}
+                        onChange={event => {
+                          setPresenceRadius(event.target.value)
+                          setPresence(null)
+                          setError('')
+                        }} />
+                    </label>
+                  </fieldset>
+                  <p>Positions are estimated from readings within 5 minutes before or after the selected time.</p>
                   <button className={primaryButtonClass} disabled={loading} onClick={() => void loadPresence()}>
                     {loading ? 'Checking…' : 'Check co-presence'}
                   </button>
-                  <p className="text-xs leading-relaxed text-[var(--muted)]">
-                    {presence.filter((pair) => pair.user_b).length} nearby pairs
-                  </p>
+                  <button className={secondaryButtonClass} disabled={loading} onClick={() => void loadPresence(true)}>
+                    Check latest overlap
+                  </button>
+                  <p>Latest overlap checks when two trackers last reported within 5 minutes of each other.</p>
+                  {presence && (
+                    <p role="status">
+                      {presence.length === 0 ? 'No readings near this time. Try the latest overlap.'
+                        : mapData.features.length === 1 ? 'Only one tracker reported near this time.'
+                        : `${mapData.features.length} trackers · ${pairCount} nearby ${pairCount === 1 ? "pair" : "pairs"} within ${presenceRadius} m`}
+                    </p>
+                  )}
                   <div className="flex flex-col gap-2">
-                    {presence.map((pair) => (
-                      <div className={resultCardClass} key={`${pair.user_a}-${pair.user_b ?? 'none'}`}>
-                        <strong>{pair.user_a}{pair.user_b ? ` · ${pair.user_b}` : ' · no nearby match'}</strong>
+                    {presence?.map((pair) => (
+                      <div className={resultCardClass} key={JSON.stringify([pair.user_a, pair.user_b])}>
+                        <strong>{pair.user_a}{pair.user_b ? ` · ${pair.user_b}` : mapData.features.length > 1 ? ' · no nearby match' : ''}</strong>
                         {pair.distance_meters !== null && <span className="text-[var(--muted)]">{pair.distance_meters} m apart</span>}
                       </div>
                     ))}

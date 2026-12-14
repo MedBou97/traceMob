@@ -17,6 +17,7 @@ import {
 } from "./schema.js";
 import {
   getCoPresence,
+  getLatestOverlap,
   getDwellPoints,
   getPlayback,
   getSpeedProfile,
@@ -106,6 +107,13 @@ export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
       return getSpeedProfile(app.db, request.params.userId, request.query);
     }
   );
+
+  app.get("/co-presence/latest-overlap", async (_request, reply) => {
+    if (!app.db) {
+      return reply.status(503).send({ error: "Database is unavailable" });
+    }
+    return getLatestOverlap(app.db);
+  });
 
   app.get<{ Querystring: CoPresenceQuery }>(
     "/co-presence",
