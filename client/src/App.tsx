@@ -179,6 +179,8 @@ function App() {
   const [presenceTime, setPresenceTime] = useState(() => localDateTime(new Date()))
   const [presenceRadius, setPresenceRadius] = useState('100')
   const [presence, setPresence] = useState<CoPresence[]>([])
+  const [dwellRadius, setDwellRadius] = useState('100')
+  const [searchedDwells, setSearchedDwells] = useState(false)
   const [dwells, setDwells] = useState<DwellPoint[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -268,6 +270,7 @@ function App() {
       setPlayback([])
       setPresence([])
       setDwells([])
+      setSearchedDwells(false)
     }
   }
 
@@ -349,11 +352,13 @@ function App() {
     if (!selectedUser) return
     setLoading(true)
     setError('')
+    setSearchedDwells(false)
     try {
       const result = await api<DwellPoint[]>(
-        `/users/${encodeURIComponent(selectedUser)}/dwell-points`,
+        `/users/${encodeURIComponent(selectedUser)}/dwell-points?eps=${dwellRadius}`,
       )
       setDwells(result)
+      setSearchedDwells(true)
       setFitKey((current) => current + 1)
     } catch (reason) {
       showError(reason)
@@ -450,6 +455,7 @@ function App() {
       setPlaybackIndex(0)
       setIsPlaying(false)
       setDwells([])
+      setSearchedDwells(false)
     }
     setFitKey(key => key + 1)
   }
@@ -641,18 +647,29 @@ function App() {
 
               {view === 'dwell' && (
                 <div className="flex flex-col gap-3">
-                  <p className="text-xs leading-relaxed text-[var(--muted)]">Find candidate stops for the selected person.</p>
+                  <p className="text-xs leading-relaxed text-[var(--muted)]">Find possible stops lasting at least 5 minutes, with 3 or more readings and no gap over 10 minutes.</p>
+                  <label className={labelClass}>
+                    Stop radius
+                    <select className={fieldClass} disabled={loading} value={dwellRadius}
+                      onChange={event => {
+                        setDwellRadius(event.target.value)
+                        setDwells([])
+                        setSearchedDwells(false)
+                      }}>
+                      {['30', '50', '100'].map(radius => <option key={radius} value={radius}>{radius} m</option>)}
+                    </select>
+                  </label>
                   <button className={primaryButtonClass} disabled={loading || !selectedUser} onClick={() => void loadDwells()}>
                     {loading ? 'Finding stops…' : 'Find dwell points'}
                   </button>
                   <div className="flex flex-col gap-2">
                     {dwells.map((dwell) => (
                       <div className={resultCardClass} key={dwell.cluster_id}>
-                        <strong>{dwell.duration_minutes} min stop</strong>
+                        <strong>{dwell.duration_minutes} min stop · {dwell.point_count} readings</strong>
                         <span className="text-[var(--muted)]">{displayDateTime(dwell.arrived_at, true)}</span>
                       </div>
                     ))}
-                    {dwells.length === 0 && <p className="text-xs leading-relaxed text-[var(--muted)]">No dwell points loaded.</p>}
+                    {searchedDwells && dwells.length === 0 && <p className="text-xs leading-relaxed text-[var(--muted)]">No stops matched this radius and time requirement.</p>}
                   </div>
                 </div>
               )}

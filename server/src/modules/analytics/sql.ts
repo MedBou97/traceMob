@@ -186,8 +186,9 @@ ORDER BY timestamp ASC;
 `;
 
 /**
+ * Trackers often report every five minutes. Allow one missed interval.
  * Continuous-stay heuristic: a point stays in the current candidate visit
- * when it is within $2 meters of the initial anchor AND within 180 seconds
+ * when it is within $2 meters of the initial anchor AND within 10 minutes
  * of the previous sample. Keep visits lasting at least $3 minutes with 3+ samples.
  * These are candidate dwell events, not measured exact arrival/departure times.
  */
@@ -226,7 +227,7 @@ WITH RECURSIVE
       p.geom,
       p.recorded_at,
       CASE
-        WHEN p.recorded_at - v.previous_time <= INTERVAL '180 seconds'
+        WHEN p.recorded_at - v.previous_time <= INTERVAL '10 minutes'
           AND ST_DWithin(
             p.geom::geography,
             v.anchor_geom::geography,
@@ -237,7 +238,7 @@ WITH RECURSIVE
       END AS anchor_geom,
       p.recorded_at AS previous_time,
       CASE
-        WHEN p.recorded_at - v.previous_time <= INTERVAL '180 seconds'
+        WHEN p.recorded_at - v.previous_time <= INTERVAL '10 minutes'
           AND ST_DWithin(
             p.geom::geography,
             v.anchor_geom::geography,

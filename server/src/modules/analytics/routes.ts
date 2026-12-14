@@ -195,7 +195,7 @@ export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
       return getDwellPoints(
         app.db,
         request.params.userId,
-        request.query.eps ?? 30,
+        request.query.eps ?? 100,
         request.query.minMinutes ?? 5
       );
     }
