@@ -1,3 +1,4 @@
+import { trackerName } from './trackerNames'
 import { MovementLegend, MovementSummary } from './Movement'
 import { segmentDetails, type Segment } from './transport'
 import { CalendarDays, ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Users, MapPinCheck, LogOut } from 'lucide-react'
@@ -587,7 +588,7 @@ function App() {
                     {view === 'latest' && <option value="">Everyone</option>}
                     {view !== 'latest' && <option value="">Select a person</option>}
                     {users.map((user) => (
-                      <option key={user.user_id} value={user.user_id}>{user.user_id}</option>
+                      <option key={user.user_id} value={user.user_id}>{trackerName(user.user_id)}</option>
                     ))}
                   </select>
                 </label>
@@ -600,7 +601,7 @@ function App() {
                       aria-pressed={selectedUser === position.user_id}
                       onClick={() => selectPerson(selectedUser === position.user_id ? '' : position.user_id)}>
                       <span className="pin"><MapPin size={17} /></span>
-                      <span><strong>{position.user_id}</strong>
+                      <span><strong>{trackerName(position.user_id)}</strong>
                         <time dateTime={position.recorded_at}>{displayDateTime(position.recorded_at)}</time>
                       </span>
                       <span>±{Math.round(position.accuracy)} m</span>
@@ -687,7 +688,7 @@ function App() {
                   <div className="flex flex-col gap-2">
                     {presence?.map((pair) => (
                       <div className={resultCardClass} key={JSON.stringify([pair.user_a, pair.user_b])}>
-                        <strong>{pair.user_a}{pair.user_b ? ` · ${pair.user_b}` : mapData.features.length > 1 ? ' · no nearby match' : ''}</strong>
+                        <strong>{trackerName(pair.user_a)}{pair.user_b ? ` · ${trackerName(pair.user_b)}` : mapData.features.length > 1 ? ' · no nearby match' : ''}</strong>
                         {pair.distance_meters !== null && <span className="text-[var(--muted)]">{pair.distance_meters} m apart</span>}
                       </div>
                     ))}

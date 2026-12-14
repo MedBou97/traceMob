@@ -1,3 +1,4 @@
+import { trackerName } from './trackerNames'
 import { useEffect, useRef } from 'react'
 import {
   LngLatBounds,
@@ -141,7 +142,7 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
         const kind = properties?.kind
         const label =
           typeof name === 'string'
-            ? name
+            ? trackerName(name)
             : kind === 'current'
               ? 'Playback position'
               : kind === 'dwell'
