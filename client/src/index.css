@@ -92,8 +92,9 @@ p[role=alert] { color: #982d28; }
   .map { height: max(350px, 52dvh); }
 }
 
-/* Keep the native calendar and keyboard editor, formatting the resting value ourselves. */
-.date-field { position: relative; }
-.date-field > span { position: absolute; inset: 1px 36px 1px 1px; display: flex; align-items: center; padding-left: 11px; background: white; border-radius: 8px; font-weight: 450; pointer-events: none; }
-.date-field:focus-within > span { display: none; }
-.date-field:not(:focus-within) input { color: transparent; }
+.field:has(.calendar-picker) { position: relative; }
+.field input[type=text] { padding-right: 44px; }
+.calendar-picker { position: absolute; top: 28px; right: 1px; width: 40px; height: 39px; display: grid; place-items: center; color: var(--teal); }
+.calendar-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.calendar-picker:focus-within { outline: 2px solid var(--teal); border-radius: 6px; }
+.field small { color: #982d28; }

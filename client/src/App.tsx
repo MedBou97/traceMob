@@ -1,4 +1,4 @@
-import { ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Users, MapPinCheck, LogOut } from 'lucide-react'
+import { CalendarDays, ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Users, MapPinCheck, LogOut } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { Feature, FeatureCollection, Geometry } from 'geojson'
 
@@ -111,27 +111,47 @@ function displayDateTime(value: string, seconds = false) {
   return `${localDate.format(date)} ${time}`
 }
 
+function localDateTime(date: Date) {
+  return displayDateTime(date.toISOString())
+}
+
+function parseDateTime(value: string) {
+  const match = /^(\d{2})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2})$/.exec(value)
+  if (!match) return null
+  const [, day, month, year, hour, minute] = match
+  const iso = `20${year}-${month}-${day}T${hour}:${minute}`
+  const date = new Date(iso)
+  // Reject dates that JavaScript rolls into the next month, like 31 April.
+  return Number.isFinite(date.getTime()) && localDateTime(date) === value ? { date, iso } : null
+}
+
 function DateTimeField({ label, value, onChange }: {
   label: string
   value: string
   onChange: (value: string) => void
 }) {
+  const parsed = parseDateTime(value)
   return (
-    <label className="field">
-      {label}
-      <span className="date-field">
-        <input className="control" type="datetime-local" value={value}
+    <div className="field">
+      <label>
+        {label}
+        <input className="control mt-2 pr-12" type="text" placeholder="dd/mm/yy hh:mm"
+          aria-invalid={!parsed} value={value} maxLength={14}
           onChange={event => onChange(event.target.value)} />
-        <span aria-hidden="true">{value ? displayDateTime(value) : 'dd/mm/yy hh:mm'}</span>
+      </label>
+      <span className="calendar-picker">
+        <CalendarDays size={18} />
+        <input type="datetime-local" aria-label={`${label} calendar`}
+          min="2000-01-01T00:00" max="2099-12-31T23:59" value={parsed?.iso ?? ''}
+          onClick={event => event.currentTarget.showPicker?.()}
+          onChange={event => {
+            const input = event.currentTarget
+            if (input.validity.valid) onChange(input.value ? displayDateTime(input.value) : '')
+          }} />
       </span>
-    </label>
+      {!parsed && <small>Enter a valid date and time as dd/mm/yy hh:mm.</small>}
+    </div>
   )
-}
-
-function localDateTime(date: Date): string {
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-    .toISOString()
-    .slice(0, 16)
 }
 
 function feature(geometry: Geometry, properties: Properties = {}): MapFeature {
@@ -294,9 +314,9 @@ function App() {
 
   async function loadPlayback() {
     if (!selectedUser) return
-    const start = new Date(playbackStart)
-    const end = new Date(playbackEnd)
-    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || start > end) {
+    const start = parseDateTime(playbackStart)?.date
+    const end = parseDateTime(playbackEnd)?.date
+    if (!start || !end || start > end) {
       setError('Choose a valid playback range with the start before the end.')
       return
     }
@@ -324,9 +344,9 @@ function App() {
   }
 
   async function loadPresence() {
-    const timestamp = new Date(presenceTime)
+    const timestamp = parseDateTime(presenceTime)?.date
     const radius = Number(presenceRadius)
-    if (!Number.isFinite(timestamp.getTime()) || !Number.isFinite(radius) || radius <= 0) {
+    if (!timestamp || !Number.isFinite(radius) || radius <= 0) {
       setError('Choose a valid time and a positive radius.')
       return
     }
