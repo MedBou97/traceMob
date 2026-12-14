@@ -110,3 +110,28 @@ p[role=alert] { color: #982d28; }
   .timeline span:first-of-type { grid-column: span 2; }
   .timeline span:last-child { text-align: right; }
 }
+
+/* Reserve space for playback controls, letting the map take the remaining height. */
+.shell:has(.timeline) {
+  height: 100dvh;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  .workspace, .content { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+  .content { width: 100%; margin-block: 0; padding-block: 16px 24px; gap: 12px; }
+  .explorer { height: auto; min-height: 0; grid-template-rows: minmax(240px, 1fr); }
+
+  @media (max-width: 1050px) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  @media (max-width: 760px) {
+    .content { padding-block: 10px; gap: 6px; }
+    .page-heading p, .controls h2 { display: none; }
+    .explorer { grid-template-rows: auto minmax(260px, 1fr); gap: 8px; }
+    .controls { max-height: 22dvh; padding: 10px; gap: 8px; }
+    .map { height: auto; }
+    .timeline { margin-top: 6px; padding: 8px; }
+  }
+}
