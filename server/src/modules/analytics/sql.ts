@@ -112,7 +112,6 @@ SELECT
   CASE
     WHEN speed_kmh < 1.0 THEN 'stationary'
     WHEN speed_kmh < 6.0 THEN 'walking'
-    WHEN speed_kmh < 25.0 THEN 'cycling'
     ELSE 'vehicular'
   END AS transport_mode,
   ST_AsGeoJSON(segment_geom)::json AS geojson

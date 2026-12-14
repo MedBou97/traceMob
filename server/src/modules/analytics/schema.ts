@@ -61,7 +61,7 @@ export interface SpeedSegment extends QueryResultRow {
   distance_meters: number;
   segment_start: Date;
   segment_end: Date;
-  transport_mode: "stationary" | "walking" | "cycling" | "vehicular";
+  transport_mode: "stationary" | "walking" | "vehicular";
   geojson: GeoJsonGeometry;
 }
 

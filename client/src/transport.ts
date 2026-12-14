@@ -3,8 +3,7 @@ import type { LineString } from 'geojson'
 export const modes = {
   stationary: { label: 'Stationary', color: '#64748b', speed: 'Under 1 km/h' },
   walking: { label: 'Walking', color: '#13834e', speed: '1 to under 6 km/h' },
-  cycling: { label: 'Cycling', color: '#2563eb', speed: '6 to under 25 km/h' },
-  vehicular: { label: 'Car / bus / metro', color: '#ea650b', speed: '25 km/h or faster' },
+  vehicular: { label: 'Car / metro', color: '#ea650b', speed: '6 km/h or faster' },
 }
 
 export type Segment = {
