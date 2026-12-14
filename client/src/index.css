@@ -91,3 +91,9 @@ p[role=alert] { color: #982d28; }
   .controls { max-height: max(240px, 38dvh); padding: 16px; gap: 12px; }
   .map { height: max(350px, 52dvh); }
 }
+
+/* Keep the native calendar and keyboard editor, formatting the resting value ourselves. */
+.date-field { position: relative; }
+.date-field > span { position: absolute; inset: 1px 36px 1px 1px; display: flex; align-items: center; padding-left: 11px; background: white; border-radius: 8px; font-weight: 450; pointer-events: none; }
+.date-field:focus-within > span { display: none; }
+.date-field:not(:focus-within) input { color: transparent; }

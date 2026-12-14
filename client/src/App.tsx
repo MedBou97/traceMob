@@ -101,6 +101,33 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T
 }
 
+const dateOptions = { day: '2-digit', month: '2-digit', year: '2-digit' } as const
+const tripDate = new Intl.DateTimeFormat('en-GB', { ...dateOptions, timeZone: 'Europe/Istanbul' })
+const localDate = new Intl.DateTimeFormat('en-GB', dateOptions)
+
+function displayDateTime(value: string, seconds = false) {
+  const date = new Date(value)
+  const time = date.toLocaleTimeString('en-GB', { timeStyle: seconds ? 'medium' : 'short' })
+  return `${localDate.format(date)} ${time}`
+}
+
+function DateTimeField({ label, value, onChange }: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+}) {
+  return (
+    <label className="field">
+      {label}
+      <span className="date-field">
+        <input className="control" type="datetime-local" value={value}
+          onChange={event => onChange(event.target.value)} />
+        <span aria-hidden="true">{value ? displayDateTime(value) : 'dd/mm/yy hh:mm'}</span>
+      </span>
+    </label>
+  )
+}
+
 function localDateTime(date: Date): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
     .toISOString()
@@ -529,7 +556,7 @@ function App() {
                       onClick={() => selectPerson(selectedUser === position.user_id ? '' : position.user_id)}>
                       <span className="pin"><MapPin size={17} /></span>
                       <span><strong>{position.user_id}</strong>
-                        <time dateTime={position.recorded_at}>{new Date(position.recorded_at).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'})}</time>
+                        <time dateTime={position.recorded_at}>{displayDateTime(position.recorded_at)}</time>
                       </span>
                       <span>±{Math.round(position.accuracy)} m</span>
                     </button>
@@ -554,7 +581,7 @@ function App() {
                           setFitKey((current) => current + 1)
                         }}
                       >
-                        <strong>{new Date(trip.trip_day).toLocaleDateString()}</strong>
+                        <strong>{tripDate.format(new Date(trip.trip_day))}</strong>
                         <span className="text-[var(--muted)]">{trip.distance_km} km · {trip.ping_count} points</span>
                       </button>
                     ))}
@@ -565,8 +592,8 @@ function App() {
 
               {view === 'playback' && (
                 <div className="flex flex-col gap-3">
-                  <label className={labelClass}>From<input className={fieldClass} type="datetime-local" value={playbackStart} onChange={(event) => setPlaybackStart(event.target.value)} /></label>
-                  <label className={labelClass}>To<input className={fieldClass} type="datetime-local" value={playbackEnd} onChange={(event) => setPlaybackEnd(event.target.value)} /></label>
+                  <DateTimeField label="From" value={playbackStart} onChange={setPlaybackStart} />
+                  <DateTimeField label="To" value={playbackEnd} onChange={setPlaybackEnd} />
                   <button className={primaryButtonClass} disabled={loading || !selectedUser} onClick={() => void loadPlayback()}>
                     {loading ? 'Loading playback…' : 'Load playback'}
                   </button>
@@ -584,7 +611,7 @@ function App() {
                         value={playbackIndex}
                         onChange={(event) => setPlaybackIndex(Number(event.target.value))}
                       />
-                      <span className="col-span-2 text-xs leading-relaxed text-[var(--muted)]">{new Date(currentPlayback.timestamp).toLocaleString()}</span>
+                      <span className="col-span-2 text-xs leading-relaxed text-[var(--muted)]">{displayDateTime(currentPlayback.timestamp, true)}</span>
                       <span className="col-span-2 text-xs leading-relaxed text-[var(--muted)]">{currentPlayback.current_speed_kmh ?? '—'} km/h</span>
                     </div>
                   )}
@@ -593,7 +620,7 @@ function App() {
 
               {view === 'presence' && (
                 <div className="flex flex-col gap-3">
-                  <label className={labelClass}>At time<input className={fieldClass} type="datetime-local" value={presenceTime} onChange={(event) => setPresenceTime(event.target.value)} /></label>
+                  <DateTimeField label="At time" value={presenceTime} onChange={setPresenceTime} />
                   <label className={labelClass}>Nearby radius (meters)<input className={fieldClass} type="number" min="1" value={presenceRadius} onChange={(event) => setPresenceRadius(event.target.value)} /></label>
                   <button className={primaryButtonClass} disabled={loading} onClick={() => void loadPresence()}>
                     {loading ? 'Checking…' : 'Check co-presence'}
@@ -622,7 +649,7 @@ function App() {
                     {dwells.map((dwell) => (
                       <div className={resultCardClass} key={dwell.cluster_id}>
                         <strong>{dwell.duration_minutes} min stop</strong>
-                        <span className="text-[var(--muted)]">{new Date(dwell.arrived_at).toLocaleString()}</span>
+                        <span className="text-[var(--muted)]">{displayDateTime(dwell.arrived_at, true)}</span>
                       </div>
                     ))}
                     {dwells.length === 0 && <p className="text-xs leading-relaxed text-[var(--muted)]">No dwell points loaded.</p>}
