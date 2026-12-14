@@ -118,7 +118,7 @@ export function MapView({ data, fitKey }: MapViewProps) {
             'current',
             '#c55437',
             'dwell',
-            '#cf781b',
+            '#2563eb',
             '#126854',
           ],
           'circle-stroke-color': '#ffffff',
