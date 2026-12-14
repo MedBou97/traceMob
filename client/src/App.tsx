@@ -169,7 +169,7 @@ const resultCardClass = 'result'
 const views = {
   latest: { title: 'Latest positions', icon: LocateFixed, description: 'See the last recorded location for each person.' },
   trips: { title: 'Daily trips', icon: Route, description: 'Explore daily routes, distances and GPS samples.' },
-  playback: { title: 'Playback', icon: CirclePlay, description: 'Replay a route over a selected time range.' },
+  playback: { title: 'Playback', icon: CirclePlay, description: 'Choose a daily trip to replay or scrub through its route.' },
   presence: { title: 'Co-presence', icon: Users, description: 'Find people who were near each other at a specific time.' },
   dwell: { title: 'Dwell points', icon: MapPinCheck, description: 'Explore places where someone may have stopped.' },
 }
@@ -187,15 +187,12 @@ function App() {
   const [latest, setLatest] = useState<LatestPosition[]>([])
   const [selectedUser, setSelectedUser] = useState('')
   const [view, setView] = useState<View>('latest')
-  const [trips, setTrips] = useState<Trip[]>([])
+  const [trips, setTrips] = useState<Trip[] | null>(null)
   const [selectedTrip, setSelectedTrip] = useState<Trip | null>(null)
   const [playback, setPlayback] = useState<PlaybackPoint[]>([])
   const [playbackIndex, setPlaybackIndex] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
-  const [playbackStart, setPlaybackStart] = useState(() =>
-    localDateTime(new Date(Date.now() - 3_600_000)),
-  )
-  const [playbackEnd, setPlaybackEnd] = useState(() => localDateTime(new Date()))
+  const [playbackTrip, setPlaybackTrip] = useState<Trip | null>(null)
   const [presenceTime, setPresenceTime] = useState(() => localDateTime(new Date()))
   const [presenceRadius, setPresenceRadius] = useState('100')
   const [presence, setPresence] = useState<CoPresence[] | null>(null)
@@ -238,17 +235,13 @@ function App() {
 
   useEffect(() => {
     if (!isPlaying || playback.length < 2) return
-    const timer = window.setInterval(() => {
-      setPlaybackIndex((current) => {
-        if (current >= playback.length - 1) {
-          setIsPlaying(false)
-          return current
-        }
-        return current + 1
-      })
+    const timer = window.setTimeout(() => {
+      const next = Math.min(playbackIndex + 1, playback.length - 1)
+      setPlaybackIndex(next)
+      if (next === playback.length - 1) setIsPlaying(false)
     }, 700)
-    return () => window.clearInterval(timer)
-  }, [isPlaying, playback.length])
+    return () => window.clearTimeout(timer)
+  }, [isPlaying, playback.length, playbackIndex])
 
   function showError(reason: unknown) {
     if (reason instanceof ApiError && reason.status === 401) {
@@ -286,21 +279,20 @@ function App() {
       setSession(null)
       setUsers([])
       setLatest([])
-      setTrips([])
-      setPlayback([])
+      selectPerson('')
       setPresence(null)
       setDwells([])
       setSearchedDwells(false)
     }
   }
 
-  async function loadTrips() {
-    if (!selectedUser) return
+  async function loadTrips(userId: string) {
+    if (!userId) return
     setLoading(true)
     setError('')
     try {
       const result = await api<Trip[]>(
-        `/users/${encodeURIComponent(selectedUser)}/trips`,
+        `/users/${encodeURIComponent(userId)}/trips`,
       )
       setTrips(result)
       setSelectedTrip(result[0] ?? null)
@@ -312,30 +304,28 @@ function App() {
     }
   }
 
-  async function loadPlayback() {
+  async function loadPlayback(trip: Trip) {
     if (!selectedUser) return
-    const start = parseDateTime(playbackStart)?.date
-    const end = parseDateTime(playbackEnd)?.date
-    if (!start || !end || start > end) {
-      setError('Choose a valid playback range with the start before the end.')
-      return
-    }
-
+    setPlaybackTrip(trip)
+    setFitKey(current => current + 1)
+    setPlayback([])
+    setPlaybackIndex(0)
     setLoading(true)
     setError('')
     setIsPlaying(false)
     try {
       const query = new URLSearchParams({
-        start: start.toISOString(),
-        end: end.toISOString(),
-        step: '60',
+        start: trip.start_time,
+        end: trip.end_time,
+        step: String(Math.max(1, Math.min(60, Math.ceil(
+          (Date.parse(trip.end_time) - Date.parse(trip.start_time)) / 1000 / 300,
+        )))),
       })
       const result = await api<PlaybackPoint[]>(
         `/users/${encodeURIComponent(selectedUser)}/playback?${query}`,
       )
+      if (!result.length) setError('No playback positions available for this trip.')
       setPlayback(result)
-      setPlaybackIndex(0)
-      setFitKey((current) => current + 1)
     } catch (reason) {
       showError(reason)
     } finally {
@@ -433,27 +423,12 @@ function App() {
         ],
       }
     }
-    if (view === 'playback' && currentPlayback) {
-      const points = playback
-        .map((point) => point.point_geojson)
-        .filter((point) => point.type === 'Point')
-      const line =
-        points.length > 1
-          ? feature(
-              {
-                type: 'LineString',
-                coordinates: points.map((point) => point.coordinates),
-              },
-              { kind: 'playback' },
-            )
-          : null
-      return {
-        type: 'FeatureCollection',
-        features: [
-          ...(line ? [line] : []),
-          feature(currentPlayback.point_geojson, { kind: 'current' }),
-        ],
+    if (view === 'playback' && playbackTrip) {
+      const features = [feature(playbackTrip.geojson, { kind: 'trip' })]
+      if (currentPlayback) {
+        features.push(feature(currentPlayback.point_geojson, { kind: 'current' }))
       }
+      return { type: 'FeatureCollection', features }
     }
     if (view === 'presence') {
       const positions = new Map<string, Geometry>()
@@ -479,14 +454,16 @@ function App() {
       }
     }
     return emptyMapData
-  }, [currentPlayback, dwells, latest, playback, presence, selectedTrip, selectedUser, view])
+  }, [currentPlayback, dwells, latest, playbackTrip, presence, selectedTrip, selectedUser, view])
 
   const pairCount = presence?.filter(pair => pair.user_b).length ?? 0
 
   function selectPerson(id: string) {
     if (id !== selectedUser) {
       setSelectedUser(id)
-      setTrips([])
+      setTrips(null)
+      setPlaybackTrip(null)
+      if (id && view === 'playback') void loadTrips(id)
       setSelectedTrip(null)
       setPlayback([])
       setPlaybackIndex(0)
@@ -546,6 +523,7 @@ function App() {
             return (
               <button key={id} aria-current={view === id ? 'page' : undefined}
                 onClick={() => {
+                  if (id === 'playback' && selectedUser && !trips && !loading) void loadTrips(selectedUser)
                   setView(id)
                   setError('')
                   setIsPlaying(false)
@@ -572,7 +550,7 @@ function App() {
           </div>
           <div className="explorer">
             <section className="card controls" aria-label="Map controls">
-              <h2>{view === 'latest' ? 'People' : 'Search options'}</h2>
+              <h2>{view === 'latest' ? 'People' : view === 'playback' ? 'Daily trips' : 'Search options'}</h2>
               {view !== 'presence' && (
                 <label className={labelClass}>
                   {view === 'latest' ? 'Show location for' : 'Person'}
@@ -608,57 +586,40 @@ function App() {
                 </div>
               )}
 
-              {view === 'trips' && (
+              {(view === 'trips' || view === 'playback') && (
                 <>
-                  <button className={primaryButtonClass} disabled={loading || !selectedUser} onClick={() => void loadTrips()}>
-                    {loading ? 'Loading trips…' : 'Load trips'}
-                  </button>
+                  {view === 'trips' || (selectedUser && !trips && !loading) ? (
+                    <button className={primaryButtonClass} disabled={loading || !selectedUser} onClick={() => void loadTrips(selectedUser)}>
+                      {loading ? 'Loading trips…' : 'Load trips'}
+                    </button>
+                  ) : !selectedUser ? <p>Select a person to see their trips.</p> : null}
+                  {view === 'playback' && loading && <p role="status">{trips ? 'Loading playback…' : 'Loading trips…'}</p>}
+                  {trips?.length === 0 && <p>No daily trips available for this person.</p>}
                   <div className="flex flex-col gap-2">
-                    {trips.map((trip) => (
+                    {trips?.map(trip => (
                       <button
                         className={resultCardClass}
-                        aria-pressed={selectedTrip === trip}
-                        key={`${trip.trip_day}-${trip.start_time}`}
+                        disabled={loading}
+                        aria-pressed={(view === 'playback' ? playbackTrip : selectedTrip)?.start_time === trip.start_time}
+                        key={trip.start_time}
                         onClick={() => {
-                          setSelectedTrip(trip)
-                          setFitKey((current) => current + 1)
+                          if (view === 'playback') {
+                            void loadPlayback(trip)
+                          } else {
+                            setSelectedTrip(trip)
+                            setFitKey(current => current + 1)
+                          }
                         }}
                       >
-                        <strong>{tripDate.format(new Date(trip.trip_day))}</strong>
+                        <strong className="flex items-center justify-between">
+                          {tripDate.format(new Date(trip.trip_day))}
+                          {view === 'playback' && <CirclePlay size={18} />}
+                        </strong>
                         <span className="text-[var(--muted)]">{trip.distance_km} km · {trip.ping_count} points</span>
                       </button>
                     ))}
-                    {trips.length === 0 && <p className="text-xs leading-relaxed text-[var(--muted)]">Load trips to browse daily routes.</p>}
                   </div>
                 </>
-              )}
-
-              {view === 'playback' && (
-                <div className="flex flex-col gap-3">
-                  <DateTimeField label="From" value={playbackStart} onChange={setPlaybackStart} />
-                  <DateTimeField label="To" value={playbackEnd} onChange={setPlaybackEnd} />
-                  <button className={primaryButtonClass} disabled={loading || !selectedUser} onClick={() => void loadPlayback()}>
-                    {loading ? 'Loading playback…' : 'Load playback'}
-                  </button>
-                  {playback.length > 0 && (
-                    <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
-                      <button className={secondaryButtonClass} onClick={() => setIsPlaying((current) => !current)}>
-                        {isPlaying ? 'Pause' : 'Play'}
-                      </button>
-                      <input
-                        className="min-h-6 w-full accent-[#126854]"
-                        aria-label="Playback position"
-                        type="range"
-                        min="0"
-                        max={playback.length - 1}
-                        value={playbackIndex}
-                        onChange={(event) => setPlaybackIndex(Number(event.target.value))}
-                      />
-                      <span className="col-span-2 text-xs leading-relaxed text-[var(--muted)]">{displayDateTime(currentPlayback.timestamp, true)}</span>
-                      <span className="col-span-2 text-xs leading-relaxed text-[var(--muted)]">{currentPlayback.current_speed_kmh ?? '—'} km/h</span>
-                    </div>
-                  )}
-                </div>
               )}
 
               {view === 'presence' && (
@@ -735,11 +696,31 @@ function App() {
 
               {error && <p className="m-0 rounded-lg bg-red-50 px-3 py-2.5 text-xs text-red-800" role="alert">{error}</p>}
             </section>
-            <section className="card map" aria-label="Location map">
-            <Suspense fallback={<div className="absolute inset-0 grid place-items-center text-[13px] text-[var(--muted)]">Loading map…</div>}>
-              <MapView data={mapData} fitKey={fitKey} />
-            </Suspense>
-            </section>
+            <div className="map-panel">
+              <section className="card map" aria-label="Location map">
+                <Suspense fallback={<div className="absolute inset-0 grid place-items-center text-[13px] text-[var(--muted)]">Loading map…</div>}>
+                  <MapView data={mapData} fitKey={fitKey} fitGeometry={view === 'playback' ? playbackTrip?.geojson : undefined} />
+                </Suspense>
+              </section>
+              {view === 'playback' && currentPlayback && (
+                <section className="card timeline" aria-label="Trip playback">
+                  <button className={primaryButtonClass} disabled={playback.length < 2} onClick={() => {
+                    if (playbackIndex === playback.length - 1) setPlaybackIndex(0)
+                    setIsPlaying(!isPlaying)
+                  }}>
+                    {isPlaying ? 'Pause' : playbackIndex === playback.length - 1 ? 'Replay' : 'Play'}
+                  </button>
+                  <input type="range" min="0" max={playback.length - 1} value={playbackIndex}
+                    aria-label="Playback position" aria-valuetext={displayDateTime(currentPlayback.timestamp, true)}
+                    onChange={event => {
+                      setIsPlaying(false)
+                      setPlaybackIndex(Number(event.target.value))
+                    }} />
+                  <span>{displayDateTime(currentPlayback.timestamp, true)}</span>
+                  <span>{currentPlayback.current_speed_kmh ?? '—'} km/h</span>
+                </section>
+              )}
+            </div>
           </div>
         </main>
       </div>

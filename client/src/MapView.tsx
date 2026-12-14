@@ -16,6 +16,7 @@ type MapFeature = FeatureCollection<Geometry, Record<string, string | number | n
 type MapViewProps = {
   data: MapFeature
   fitKey: number
+  fitGeometry?: Geometry
 }
 
 const emptyData: MapFeature = {
@@ -55,9 +56,9 @@ function extendCoordinates(
   coordinates.forEach((value) => extendCoordinates(bounds, value))
 }
 
-function fitData(map: MapLibreMap, data: MapFeature) {
+function fitData(map: MapLibreMap, data: MapFeature, fitGeometry?: Geometry) {
   const bounds = new LngLatBounds()
-  for (const item of data.features) {
+  for (const item of fitGeometry ? [{ geometry: fitGeometry }] : data.features) {
     const geometry = item.geometry
     if (geometry.type === 'GeometryCollection') {
       geometry.geometries.forEach((child) =>
@@ -72,10 +73,11 @@ function fitData(map: MapLibreMap, data: MapFeature) {
   }
 }
 
-export function MapView({ data, fitKey }: MapViewProps) {
+export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const latestDataRef = useRef(data)
+  const fitGeometryRef = useRef(fitGeometry)
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -147,7 +149,7 @@ export function MapView({ data, fitKey }: MapViewProps) {
       map.on('mouseleave', 'trace-points', () => {
         map.getCanvas().style.cursor = ''
       })
-      fitData(map, latestDataRef.current)
+      fitData(map, latestDataRef.current, fitGeometryRef.current)
     })
 
     return () => {
@@ -157,16 +159,17 @@ export function MapView({ data, fitKey }: MapViewProps) {
   }, [])
 
   useEffect(() => {
+    fitGeometryRef.current = fitGeometry
     latestDataRef.current = data
     const map = mapRef.current
     if (!map) return
     const source = map.getSource('trace-data') as GeoJSONSource | undefined
     source?.setData(data ?? emptyData)
-  }, [data])
+  }, [data, fitGeometry])
 
   useEffect(() => {
     const map = mapRef.current
-    if (map?.getSource('trace-data')) fitData(map, latestDataRef.current)
+    if (map?.getSource('trace-data')) fitData(map, latestDataRef.current, fitGeometryRef.current)
   }, [fitKey])
 
   return <div className="h-full w-full" ref={containerRef} aria-label="Location map" />

@@ -194,6 +194,8 @@ WITH time_series AS (
     $3::timestamptz,
     ($4::text || ' seconds')::interval
   ) AS t
+  UNION
+  SELECT $3::timestamptz -- Include the final position even between steps.
 ),
 interpolated AS (
   SELECT
