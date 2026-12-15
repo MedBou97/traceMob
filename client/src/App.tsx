@@ -1,3 +1,9 @@
+import { api, ApiError } from './api'
+import { Heatmap } from './Heatmap'
+import { trackerName } from './trackerNames'
+import { MovementLegend, MovementSummary } from './Movement'
+import { segmentDetails, type Segment } from './transport'
+import { ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Flame, MapPinCheck, LogOut } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { Feature, FeatureCollection, Geometry } from 'geojson'
 
@@ -37,14 +43,6 @@ type PlaybackPoint = {
   point_geojson: Geometry
 }
 
-type CoPresence = {
-  user_a: string
-  pos_a: Geometry
-  user_b: string | null
-  pos_b: Geometry | null
-  distance_meters: number | null
-}
-
 type DwellPoint = {
   cluster_id: number
   arrived_at: string
@@ -58,52 +56,19 @@ type Session = {
   username: string
 }
 
-type View = 'latest' | 'trips' | 'playback' | 'presence' | 'dwell'
+type View = 'latest' | 'trips' | 'playback' | 'heat' | 'dwell'
 type Properties = Record<string, string | number | null>
 type MapFeature = Feature<Geometry, Properties>
 type MapData = FeatureCollection<Geometry, Properties>
 
-class ApiError extends Error {
-  readonly status: number
+const dateOptions = { day: '2-digit', month: '2-digit', year: '2-digit' } as const
+const tripDate = new Intl.DateTimeFormat('en-GB', { ...dateOptions, timeZone: 'Europe/Istanbul' })
+const localDate = new Intl.DateTimeFormat('en-GB', dateOptions)
 
-  constructor(
-    message: string,
-    status: number,
-  ) {
-    super(message)
-    this.status = status
-  }
-}
-
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    ...init,
-    credentials: 'same-origin',
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  })
-
-  if (response.status === 204) return undefined as T
-  const payload = (await response.json().catch(() => null)) as
-    | { error?: string }
-    | T
-    | null
-  if (!response.ok) {
-    const message =
-      payload && typeof payload === 'object' && 'error' in payload
-        ? payload.error
-        : `Request failed (${response.status})`
-    throw new ApiError(message ?? `Request failed (${response.status})`, response.status)
-  }
-  return payload as T
-}
-
-function localDateTime(date: Date): string {
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-    .toISOString()
-    .slice(0, 16)
+function displayDateTime(value: string, seconds = false) {
+  const date = new Date(value)
+  const time = date.toLocaleTimeString('en-GB', { timeStyle: seconds ? 'medium' : 'short' })
+  return `${localDate.format(date)} ${time}`
 }
 
 function feature(geometry: Geometry, properties: Properties = {}): MapFeature {
@@ -112,15 +77,23 @@ function feature(geometry: Geometry, properties: Properties = {}): MapFeature {
 
 const emptyMapData: MapData = { type: 'FeatureCollection', features: [] }
 
-const labelClass = 'flex flex-col gap-2 text-xs font-bold text-slate-700'
-const fieldClass =
-  'min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13px] text-slate-800 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100'
-const primaryButtonClass =
-  'min-h-10 rounded-lg border border-blue-700 bg-blue-600 px-4 text-[13px] font-bold text-white transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60'
-const secondaryButtonClass =
-  'min-h-10 rounded-lg border border-slate-300 bg-white px-3 text-[13px] font-bold text-slate-700 hover:bg-slate-50'
-const resultCardClass =
-  'flex w-full flex-col gap-1.5 rounded-lg border border-slate-200 bg-white p-3 text-left text-xs text-slate-700'
+const labelClass = 'field'
+const fieldClass = 'control'
+const primaryButtonClass = 'button primary'
+const secondaryButtonClass = 'button secondary'
+const resultCardClass = 'result'
+
+const views = {
+  latest: { title: 'Latest positions', icon: LocateFixed, description: 'See the last recorded location for each person.' },
+  trips: { title: 'Daily trips', icon: Route, description: 'Explore daily routes, distances and GPS samples.' },
+  playback: { title: 'Playback', icon: CirclePlay, description: 'Choose a daily trip to replay or scrub through its route.' },
+  heat: { title: 'Heatmap', icon: Flame, description: 'Larger circles show more visits. The darker circle shows the selected stop.' },
+  dwell: { title: 'Dwell points', icon: MapPinCheck, description: 'Explore places where someone may have stopped.' },
+}
+
+function BrandIcon() {
+  return <span className="brand-icon"><Compass size={26} /></span>
+}
 
 function App() {
   const [session, setSession] = useState<Session | null>(null)
@@ -131,18 +104,16 @@ function App() {
   const [latest, setLatest] = useState<LatestPosition[]>([])
   const [selectedUser, setSelectedUser] = useState('')
   const [view, setView] = useState<View>('latest')
-  const [trips, setTrips] = useState<Trip[]>([])
+  const [trips, setTrips] = useState<Trip[] | null>(null)
   const [selectedTrip, setSelectedTrip] = useState<Trip | null>(null)
+  const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null } | null>(null)
+  const segments = profile?.trip === selectedTrip ? profile.segments : undefined
   const [playback, setPlayback] = useState<PlaybackPoint[]>([])
   const [playbackIndex, setPlaybackIndex] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
-  const [playbackStart, setPlaybackStart] = useState(() =>
-    localDateTime(new Date(Date.now() - 3_600_000)),
-  )
-  const [playbackEnd, setPlaybackEnd] = useState(() => localDateTime(new Date()))
-  const [presenceTime, setPresenceTime] = useState(() => localDateTime(new Date()))
-  const [presenceRadius, setPresenceRadius] = useState('100')
-  const [presence, setPresence] = useState<CoPresence[]>([])
+  const [playbackTrip, setPlaybackTrip] = useState<Trip | null>(null)
+  const [dwellRadius, setDwellRadius] = useState('100')
+  const [searchedDwells, setSearchedDwells] = useState(false)
   const [dwells, setDwells] = useState<DwellPoint[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -180,17 +151,13 @@ function App() {
 
   useEffect(() => {
     if (!isPlaying || playback.length < 2) return
-    const timer = window.setInterval(() => {
-      setPlaybackIndex((current) => {
-        if (current >= playback.length - 1) {
-          setIsPlaying(false)
-          return current
-        }
-        return current + 1
-      })
+    const timer = window.setTimeout(() => {
+      const next = Math.min(playbackIndex + 1, playback.length - 1)
+      setPlaybackIndex(next)
+      if (next === playback.length - 1) setIsPlaying(false)
     }, 700)
-    return () => window.clearInterval(timer)
-  }, [isPlaying, playback.length])
+    return () => window.clearTimeout(timer)
+  }, [isPlaying, playback.length, playbackIndex])
 
   function showError(reason: unknown) {
     if (reason instanceof ApiError && reason.status === 401) {
@@ -200,6 +167,23 @@ function App() {
     }
     setError(reason instanceof Error ? reason.message : 'Something went wrong')
   }
+
+  useEffect(() => {
+    if (view !== 'trips' || !session || !selectedUser || !selectedTrip) return
+    const controller = new AbortController()
+    // trip_day is Istanbul midnight, which falls on the previous UTC date.
+    const date = new Date(selectedTrip.trip_day).toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' })
+    api<Segment[]>(`/users/${encodeURIComponent(selectedUser)}/speed-profile?date=${date}`, {
+      signal: controller.signal,
+    }).then(result => {
+      if (!controller.signal.aborted) setProfile({ trip: selectedTrip, segments: result })
+    }).catch((reason: unknown) => {
+      if (controller.signal.aborted) return
+      setProfile({ trip: selectedTrip, segments: null })
+      if (reason instanceof ApiError && reason.status === 401) showError(reason)
+    })
+    return () => controller.abort()
+  }, [view, session, selectedUser, selectedTrip])
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -228,20 +212,19 @@ function App() {
       setSession(null)
       setUsers([])
       setLatest([])
-      setTrips([])
-      setPlayback([])
-      setPresence([])
+      selectPerson('')
       setDwells([])
+      setSearchedDwells(false)
     }
   }
 
-  async function loadTrips() {
-    if (!selectedUser || selectedUser === 'all') return
+  async function loadTrips(userId: string) {
+    if (!userId) return
     setLoading(true)
     setError('')
     try {
       const result = await api<Trip[]>(
-        `/users/${encodeURIComponent(selectedUser)}/trips`,
+        `/users/${encodeURIComponent(userId)}/trips`,
       )
       setTrips(result)
       setSelectedTrip(result[0] ?? null)
@@ -253,55 +236,28 @@ function App() {
     }
   }
 
-  async function loadPlayback() {
-    if (!selectedUser || selectedUser === 'all') return
-    const start = new Date(playbackStart)
-    const end = new Date(playbackEnd)
-    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || start > end) {
-      setError('Choose a valid playback range with the start before the end.')
-      return
-    }
-
+  async function loadPlayback(trip: Trip) {
+    if (!selectedUser) return
+    setPlaybackTrip(trip)
+    setFitKey(current => current + 1)
+    setPlayback([])
+    setPlaybackIndex(0)
     setLoading(true)
     setError('')
     setIsPlaying(false)
     try {
       const query = new URLSearchParams({
-        start: start.toISOString(),
-        end: end.toISOString(),
-        step: '60',
+        start: trip.start_time,
+        end: trip.end_time,
+        step: String(Math.max(1, Math.min(60, Math.ceil(
+          (Date.parse(trip.end_time) - Date.parse(trip.start_time)) / 1000 / 300,
+        )))),
       })
       const result = await api<PlaybackPoint[]>(
         `/users/${encodeURIComponent(selectedUser)}/playback?${query}`,
       )
+      if (!result.length) setError('No playback positions available for this trip.')
       setPlayback(result)
-      setPlaybackIndex(0)
-      setFitKey((current) => current + 1)
-    } catch (reason) {
-      showError(reason)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function loadPresence() {
-    const timestamp = new Date(presenceTime)
-    const radius = Number(presenceRadius)
-    if (!Number.isFinite(timestamp.getTime()) || !Number.isFinite(radius) || radius <= 0) {
-      setError('Choose a valid time and a positive radius.')
-      return
-    }
-
-    setLoading(true)
-    setError('')
-    try {
-      const query = new URLSearchParams({
-        timestamp: timestamp.toISOString(),
-        radius: String(radius),
-      })
-      const result = await api<CoPresence[]>(`/co-presence?${query}`)
-      setPresence(result)
-      setFitKey((current) => current + 1)
     } catch (reason) {
       showError(reason)
     } finally {
@@ -310,14 +266,16 @@ function App() {
   }
 
   async function loadDwells() {
-    if (!selectedUser || selectedUser === 'all') return
+    if (!selectedUser) return
     setLoading(true)
     setError('')
+    setSearchedDwells(false)
     try {
       const result = await api<DwellPoint[]>(
-        `/users/${encodeURIComponent(selectedUser)}/dwell-points`,
+        `/users/${encodeURIComponent(selectedUser)}/dwell-points?eps=${dwellRadius}`,
       )
       setDwells(result)
+      setSearchedDwells(true)
       setFitKey((current) => current + 1)
     } catch (reason) {
       showError(reason)
@@ -331,7 +289,7 @@ function App() {
     if (view === 'latest') {
       const filtered = latest.filter(
         (position) =>
-          !selectedUser || selectedUser === 'all' || position.user_id === selectedUser,
+          !selectedUser || position.user_id === selectedUser,
       )
       return {
         type: 'FeatureCollection',
@@ -347,46 +305,23 @@ function App() {
       }
     }
     if (view === 'trips' && selectedTrip) {
-      return {
-        type: 'FeatureCollection',
-        features: [
-          feature(selectedTrip.geojson, {
-            kind: 'trip',
-            date: selectedTrip.trip_day,
-            distance: selectedTrip.distance_km,
-          }),
-        ],
+      if (!segments?.length) {
+        return { type: 'FeatureCollection', features: [feature(selectedTrip.geojson, { color: '#94a3b8' })] }
       }
+      const features = segments.map(segment => {
+        const [start, end] = segment.geojson.coordinates
+        // A zero-length line has no clickable area.
+        const geometry: Geometry = start[0] === end[0] && start[1] === end[1]
+          ? { type: 'Point', coordinates: start }
+          : segment.geojson
+        return feature(geometry, segmentDetails(segment))
+      })
+      return { type: 'FeatureCollection', features }
     }
-    if (view === 'playback' && currentPlayback) {
-      const points = playback
-        .map((point) => point.point_geojson)
-        .filter((point) => point.type === 'Point')
-      const line =
-        points.length > 1
-          ? feature(
-              {
-                type: 'LineString',
-                coordinates: points.map((point) => point.coordinates),
-              },
-              { kind: 'playback' },
-            )
-          : null
-      return {
-        type: 'FeatureCollection',
-        features: [
-          ...(line ? [line] : []),
-          feature(currentPlayback.point_geojson, { kind: 'current' }),
-        ],
-      }
-    }
-    if (view === 'presence') {
-      const features: MapFeature[] = []
-      for (const pair of presence) {
-        features.push(feature(pair.pos_a, { kind: 'position', user: pair.user_a }))
-        if (pair.pos_b && pair.user_b) {
-          features.push(feature(pair.pos_b, { kind: 'position', user: pair.user_b }))
-        }
+    if (view === 'playback' && playbackTrip) {
+      const features = [feature(playbackTrip.geojson, { kind: 'trip' })]
+      if (currentPlayback) {
+        features.push(feature(currentPlayback.point_geojson, { kind: 'current' }))
       }
       return { type: 'FeatureCollection', features }
     }
@@ -403,27 +338,35 @@ function App() {
       }
     }
     return emptyMapData
-  }, [currentPlayback, dwells, latest, playback, presence, selectedTrip, selectedUser, view])
+  }, [currentPlayback, dwells, latest, playbackTrip, segments, selectedTrip, selectedUser, view])
 
-  if (checkingSession) {
-    return (
-      <main className="grid min-h-screen place-items-center bg-slate-50 text-sm text-slate-600">
-        Loading TraceMob…
-      </main>
-    )
+  function selectPerson(id: string) {
+    if (id !== selectedUser) {
+      setError('')
+      setSelectedUser(id)
+      setTrips(null)
+      setPlaybackTrip(null)
+      if (id && view === 'playback') void loadTrips(id)
+      setProfile(null)
+      setSelectedTrip(null)
+      setPlayback([])
+      setPlaybackIndex(0)
+      setIsPlaying(false)
+      setDwells([])
+      setSearchedDwells(false)
+    }
+    setFitKey(key => key + 1)
   }
+
+  if (checkingSession) return <main className="login-shell">Loading TraceMob…</main>
 
   if (!session) {
     return (
-      <main className="grid min-h-screen place-items-center bg-slate-50 px-5">
-        <form
-          className="flex w-full max-w-sm flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-8 shadow-xl"
-          onSubmit={signIn}
-        >
-          <div className="grid size-[34px] place-items-center rounded-xl bg-blue-600 font-extrabold text-white" aria-hidden="true">T</div>
-          <p className="text-[10px] font-extrabold tracking-[1.3px] text-slate-500">PERSONAL LOCATION DASHBOARD</p>
-          <h1 className="m-0 text-2xl font-bold tracking-tight text-slate-800">TraceMob</h1>
-          <p className="-mt-2 text-[13px] text-slate-500">Sign in to view your location history.</p>
+      <main className="login-shell">
+        <form className="card login-card" onSubmit={signIn}>
+          <BrandIcon />
+          <h1>Sign in to TraceMob</h1>
+          <p>Access your maps and location history.</p>
           <label className={labelClass}>
             Username
             <input
@@ -455,198 +398,184 @@ function App() {
   }
 
   return (
-    <main className="flex min-h-screen flex-col bg-slate-100">
-      <header className="flex h-[68px] shrink-0 items-center justify-between border-b border-slate-200 bg-white px-[26px] max-[760px]:h-[58px] max-[760px]:px-4">
-        <a className="flex items-center gap-2.5 text-lg font-bold text-slate-800 no-underline" href="/" aria-label="TraceMob home">
-          <span className="grid size-[34px] place-items-center rounded-[11px] bg-blue-600 font-extrabold text-white">T</span>
-          <span>TraceMob</span>
-        </a>
-        <div className="flex items-center gap-[18px] text-sm text-slate-600">
-          <span className="max-[760px]:hidden">{session.username}</span>
-          <button
-            className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-bold text-slate-600 hover:bg-slate-50"
-            onClick={() => void signOut()}
-          >
-            Sign out
-          </button>
-        </div>
-      </header>
-
-      <div className="grid min-h-0 flex-1 grid-cols-[350px_minmax(0,1fr)] max-[760px]:flex max-[760px]:flex-col">
-        <aside className="flex min-h-0 flex-col border-r border-slate-200 bg-white max-[760px]:shrink-0 max-[760px]:border-r-0 max-[760px]:border-b">
-          <div className="px-6 pb-5 pt-[25px] max-[760px]:px-[18px] max-[760px]:pb-[14px] max-[760px]:pt-[18px]">
-            <p className="mb-2 text-[10px] font-extrabold tracking-[1.3px] text-slate-500">LOCATION EXPLORER</p>
-            <h1 className="mb-1.5 text-[25px] font-bold tracking-tight text-slate-800">Your map</h1>
-            <p className="text-sm text-slate-500">Explore recent and historical movement.</p>
-          </div>
-
-          <nav
-            className="grid grid-cols-3 gap-1.5 border-b border-slate-100 px-[18px] pb-[18px] max-[760px]:grid-cols-5 max-[760px]:gap-[3px] max-[760px]:px-3 max-[760px]:pb-3"
-            aria-label="Map views"
-          >
-            {([
-              ['latest', 'Latest'],
-              ['trips', 'Trips'],
-              ['playback', 'Playback'],
-              ['presence', 'Together'],
-              ['dwell', 'Dwell'],
-            ] as const).map(([id, label]) => (
-              <button
-                key={id}
-                className={`min-h-[35px] rounded-md px-1 text-xs font-semibold transition-colors max-[760px]:text-[11px] ${
-                  view === id
-                    ? 'bg-blue-50 text-blue-700'
-                    : 'text-slate-500 hover:bg-slate-50'
-                }`}
+    <div className="shell">
+      <aside className="sidebar">
+        <a href="/" className="brand"><BrandIcon /><span>TraceMob<small>Location explorer</small></span></a>
+        <nav aria-label="Map views">
+          {(Object.keys(views) as View[]).map(id => {
+            const { title, icon: Icon } = views[id]
+            return (
+              <button key={id} aria-current={view === id ? 'page' : undefined}
                 onClick={() => {
+                  if (id === 'playback' && selectedUser && !trips && !loading) void loadTrips(selectedUser)
                   setView(id)
                   setError('')
-                }}
-              >
-                {label}
+                  setIsPlaying(false)
+                  setFitKey(key => key + 1)
+                }}>
+                <Icon size={19} />{title}
               </button>
-            ))}
-          </nav>
+            )
+          })}
+        </nav>
+      </aside>
+      <div className="workspace">
+        <header className="topbar">
+          <span>Location explorer</span><ChevronRight size={14} /><strong>{views[view].title}</strong>
+          <span className="account">{session.username}</span>
+          <button className={secondaryButtonClass} onClick={() => void signOut()}><LogOut size={15} />Sign out</button>
+        </header>
+        <main className="content">
+          <div className="page-heading">
+            <div><h1>{views[view].title}</h1><p>{views[view].description}</p></div>
+            <button className={secondaryButtonClass} onClick={() => setFitKey(key => key + 1)} disabled={view !== 'heat' && !mapData.features.length}>
+              <LocateFixed size={16} />Fit map
+            </button>
+          </div>
+          {view === 'heat' ? (
+            <Heatmap users={users} person={selectedUser} selectPerson={selectPerson}
+              fitKey={fitKey} error={error} onError={showError} />
+          ) : (
+          <div className="explorer">
+            <section className="card controls" aria-label="Map controls">
+              <h2>{view === 'latest' ? 'People' : view === 'playback' ? 'Daily trips' : 'Search options'}</h2>
+                <label className={labelClass}>
+                  {view === 'latest' ? 'Show location for' : 'Person'}
+                  <select
+                    className={fieldClass}
+                    disabled={loading}
+                    value={selectedUser}
+                    onChange={(event) => selectPerson(event.target.value)}
+                  >
+                    {view === 'latest' && <option value="">Everyone</option>}
+                    {view !== 'latest' && <option value="">Select a person</option>}
+                    {users.map((user) => (
+                      <option key={user.user_id} value={user.user_id}>{trackerName(user.user_id)}</option>
+                    ))}
+                  </select>
+                </label>
 
-          <div className="flex flex-1 flex-col gap-[17px] overflow-auto px-[22px] py-5 max-[760px]:max-h-[42vh] max-[760px]:gap-3 max-[760px]:px-[18px] max-[760px]:py-[14px]">
-            {(view !== 'presence' || users.length > 0) && (
-              <label className={labelClass}>
-                {view === 'latest' ? 'Show location for' : 'Person'}
-                <select
-                  className={fieldClass}
-                  value={view === 'latest' ? selectedUser || 'all' : selectedUser}
-                  onChange={(event) => setSelectedUser(event.target.value)}
-                >
-                  {view === 'latest' && <option value="all">Everyone</option>}
-                  {view !== 'latest' && <option value="">Select a person</option>}
-                  {users.map((user) => (
-                    <option key={user.user_id} value={user.user_id}>{user.user_id}</option>
-                  ))}
-                </select>
-              </label>
-            )}
-
-            {view === 'latest' && (
-              <div className="flex gap-3 rounded-lg border border-slate-200 bg-blue-50/50 p-3.5 text-xs text-slate-700">
-                <span className="mt-1 size-2 shrink-0 rounded-full bg-emerald-500" />
-                <div>
-                  <strong className="mb-1 block">{latest.length} people on the map</strong>
-                  <p className="text-slate-500">Most recent received location per person.</p>
-                </div>
-              </div>
-            )}
-
-            {view === 'trips' && (
-              <>
-                <button className={primaryButtonClass} disabled={loading || !selectedUser || selectedUser === 'all'} onClick={() => void loadTrips()}>
-                  {loading ? 'Loading trips…' : 'Load trips'}
-                </button>
-                <div className="flex flex-col gap-2">
-                  {trips.map((trip) => (
-                    <button
-                      className={`${resultCardClass} cursor-pointer transition-colors hover:border-blue-300 hover:bg-blue-50 ${
-                        selectedTrip === trip ? 'border-blue-300 bg-blue-50' : ''
-                      }`}
-                      key={`${trip.trip_day}-${trip.start_time}`}
-                      onClick={() => {
-                        setSelectedTrip(trip)
-                        setFitKey((current) => current + 1)
-                      }}
-                    >
-                      <strong>{new Date(trip.trip_day).toLocaleDateString()}</strong>
-                      <span className="text-slate-500">{trip.distance_km} km · {trip.ping_count} points</span>
+              {view === 'latest' && (
+                <div className="grid gap-2">
+                  {latest.map(position => (
+                    <button key={position.user_id} className="result person" disabled={loading}
+                      aria-pressed={selectedUser === position.user_id}
+                      onClick={() => selectPerson(selectedUser === position.user_id ? '' : position.user_id)}>
+                      <span className="pin"><MapPin size={17} /></span>
+                      <span><strong>{trackerName(position.user_id)}</strong>
+                        <time dateTime={position.recorded_at}>{displayDateTime(position.recorded_at)}</time>
+                      </span>
+                      <span>±{Math.round(position.accuracy)} m</span>
                     </button>
                   ))}
-                  {trips.length === 0 && <p className="text-[11px] leading-relaxed text-slate-500">Load trips to browse daily routes.</p>}
+                  {!latest.length && !error && <p>No positions to display.</p>}
                 </div>
-              </>
-            )}
+              )}
 
-            {view === 'playback' && (
-              <div className="flex flex-col gap-3">
-                <label className={labelClass}>From<input className={fieldClass} type="datetime-local" value={playbackStart} onChange={(event) => setPlaybackStart(event.target.value)} /></label>
-                <label className={labelClass}>To<input className={fieldClass} type="datetime-local" value={playbackEnd} onChange={(event) => setPlaybackEnd(event.target.value)} /></label>
-                <button className={primaryButtonClass} disabled={loading || !selectedUser || selectedUser === 'all'} onClick={() => void loadPlayback()}>
-                  {loading ? 'Loading playback…' : 'Load playback'}
-                </button>
-                {playback.length > 0 && (
-                  <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
-                    <button className={secondaryButtonClass} onClick={() => setIsPlaying((current) => !current)}>
-                      {isPlaying ? 'Pause' : 'Play'}
+              {(view === 'trips' || view === 'playback') && (
+                <>
+                  {view === 'trips' || (selectedUser && !trips && !loading) ? (
+                    <button className={primaryButtonClass} disabled={loading || !selectedUser} onClick={() => void loadTrips(selectedUser)}>
+                      {loading ? 'Loading trips…' : 'Load trips'}
                     </button>
-                    <input
-                      className="min-h-6 w-full accent-blue-600"
-                      aria-label="Playback position"
-                      type="range"
-                      min="0"
-                      max={playback.length - 1}
-                      value={playbackIndex}
-                      onChange={(event) => setPlaybackIndex(Number(event.target.value))}
-                    />
-                    <span className="col-span-2 text-[11px] leading-relaxed text-slate-500">{new Date(currentPlayback.timestamp).toLocaleString()}</span>
-                    <span className="col-span-2 text-[11px] leading-relaxed text-slate-500">{currentPlayback.current_speed_kmh ?? '—'} km/h</span>
+                  ) : !selectedUser ? <p>Select a person to see their trips.</p> : null}
+                  {view === 'playback' && loading && <p role="status">{trips ? 'Loading playback…' : 'Loading trips…'}</p>}
+                  {trips?.length === 0 && <p>No daily trips available for this person.</p>}
+                  <div className="flex flex-col gap-2">
+                    {trips?.map(trip => (
+                      <button
+                        className={resultCardClass}
+                        disabled={loading}
+                        aria-pressed={(view === 'playback' ? playbackTrip : selectedTrip)?.start_time === trip.start_time}
+                        key={trip.start_time}
+                        onClick={() => {
+                          if (view === 'playback') {
+                            void loadPlayback(trip)
+                          } else {
+                            setSelectedTrip(trip)
+                            setFitKey(current => current + 1)
+                          }
+                        }}
+                      >
+                        <strong className="flex items-center justify-between">
+                          {tripDate.format(new Date(trip.trip_day))}
+                          {view === 'playback' && <CirclePlay size={18} />}
+                        </strong>
+                        <span className="text-[var(--muted)]">{trip.distance_km} km · {trip.ping_count} points</span>
+                        {view === 'trips' && selectedTrip === trip && (
+                          segments === undefined ? <span>Loading movement estimates…</span>
+                            : segments === null ? <span>Movement estimates unavailable. Showing the daily route.</span>
+                            : !segments.length ? <span>No readings within 10 minutes of each other. Showing the daily route.</span>
+                            : <MovementSummary segments={segments} />
+                        )}
+                      </button>
+                    ))}
                   </div>
-                )}
-              </div>
-            )}
+                </>
+              )}
 
-            {view === 'presence' && (
-              <div className="flex flex-col gap-3">
-                <label className={labelClass}>At time<input className={fieldClass} type="datetime-local" value={presenceTime} onChange={(event) => setPresenceTime(event.target.value)} /></label>
-                <label className={labelClass}>Nearby radius (meters)<input className={fieldClass} type="number" min="1" value={presenceRadius} onChange={(event) => setPresenceRadius(event.target.value)} /></label>
-                <button className={primaryButtonClass} disabled={loading} onClick={() => void loadPresence()}>
-                  {loading ? 'Checking…' : 'Check co-presence'}
-                </button>
-                <p className="text-[11px] leading-relaxed text-slate-500">
-                  {presence.filter((pair) => pair.user_b).length} nearby pairs
-                </p>
-                <div className="flex flex-col gap-2">
-                  {presence.map((pair) => (
-                    <div className={resultCardClass} key={`${pair.user_a}-${pair.user_b ?? 'none'}`}>
-                      <strong>{pair.user_a}{pair.user_b ? ` · ${pair.user_b}` : ' · no nearby match'}</strong>
-                      {pair.distance_meters !== null && <span className="text-slate-500">{pair.distance_meters} m apart</span>}
-                    </div>
-                  ))}
+              {view === 'dwell' && (
+                <div className="flex flex-col gap-3">
+                  <p className="text-xs leading-relaxed text-[var(--muted)]">Find possible stops lasting at least 5 minutes, with 3 or more readings and no gap over 10 minutes.</p>
+                  <label className={labelClass}>
+                    Stop radius
+                    <select className={fieldClass} disabled={loading} value={dwellRadius}
+                      onChange={event => {
+                        setDwellRadius(event.target.value)
+                        setDwells([])
+                        setSearchedDwells(false)
+                      }}>
+                      {['30', '50', '100'].map(radius => <option key={radius} value={radius}>{radius} m</option>)}
+                    </select>
+                  </label>
+                  <button className={primaryButtonClass} disabled={loading || !selectedUser} onClick={() => void loadDwells()}>
+                    {loading ? 'Finding stops…' : 'Find dwell points'}
+                  </button>
+                  <div className="flex flex-col gap-2">
+                    {dwells.map((dwell) => (
+                      <div className={resultCardClass} key={dwell.cluster_id}>
+                        <strong>{dwell.duration_minutes} min stop · {dwell.point_count} readings</strong>
+                        <span className="text-[var(--muted)]">{displayDateTime(dwell.arrived_at, true)}</span>
+                      </div>
+                    ))}
+                    {searchedDwells && dwells.length === 0 && <p className="text-xs leading-relaxed text-[var(--muted)]">No stops matched this radius and time requirement.</p>}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {view === 'dwell' && (
-              <div className="flex flex-col gap-3">
-                <p className="text-[11px] leading-relaxed text-slate-500">Find candidate stops for the selected person.</p>
-                <button className={primaryButtonClass} disabled={loading || !selectedUser || selectedUser === 'all'} onClick={() => void loadDwells()}>
-                  {loading ? 'Finding stops…' : 'Find dwell points'}
-                </button>
-                <div className="flex flex-col gap-2">
-                  {dwells.map((dwell) => (
-                    <div className={resultCardClass} key={dwell.cluster_id}>
-                      <strong>{dwell.duration_minutes} min stop</strong>
-                      <span className="text-slate-500">{new Date(dwell.arrived_at).toLocaleString()}</span>
-                    </div>
-                  ))}
-                  {dwells.length === 0 && <p className="text-[11px] leading-relaxed text-slate-500">No dwell points loaded.</p>}
-                </div>
-              </div>
-            )}
-
-            {error && <p className="m-0 rounded-lg bg-red-50 px-3 py-2.5 text-xs text-red-800" role="alert">{error}</p>}
+              {error && <p className="m-0 rounded-lg bg-red-50 px-3 py-2.5 text-xs text-red-800" role="alert">{error}</p>}
+            </section>
+            <div className="map-panel">
+              <section className="card map" aria-label="Location map">
+                <Suspense fallback={<div className="absolute inset-0 grid place-items-center text-[13px] text-[var(--muted)]">Loading map…</div>}>
+                  <MapView data={mapData} fitKey={fitKey} fitGeometry={view === 'playback' ? playbackTrip?.geojson : view === 'trips' ? selectedTrip?.geojson : undefined} />
+                </Suspense>
+                {view === 'trips' && !!segments?.length && <MovementLegend />}
+              </section>
+              {view === 'playback' && currentPlayback && (
+                <section className="card timeline" aria-label="Trip playback">
+                  <button className={primaryButtonClass} disabled={playback.length < 2} onClick={() => {
+                    if (playbackIndex === playback.length - 1) setPlaybackIndex(0)
+                    setIsPlaying(!isPlaying)
+                  }}>
+                    {isPlaying ? 'Pause' : playbackIndex === playback.length - 1 ? 'Replay' : 'Play'}
+                  </button>
+                  <input type="range" min="0" max={playback.length - 1} value={playbackIndex}
+                    aria-label="Playback position" aria-valuetext={displayDateTime(currentPlayback.timestamp, true)}
+                    onChange={event => {
+                      setIsPlaying(false)
+                      setPlaybackIndex(Number(event.target.value))
+                    }} />
+                  <span>{displayDateTime(currentPlayback.timestamp, true)}</span>
+                  <span>{currentPlayback.current_speed_kmh ?? '—'} km/h</span>
+                </section>
+              )}
+            </div>
           </div>
-          <footer className="border-t border-slate-100 px-5 py-3 text-[10px] text-slate-400 max-[760px]:hidden">
-            <span>Map tiles © OpenStreetMap contributors</span>
-          </footer>
-        </aside>
-
-        <section className="relative min-h-[400px] min-w-0 max-[760px]:min-h-[360px] max-[760px]:flex-[1_1_48vh]" aria-label="Location map">
-          <Suspense fallback={<div className="absolute inset-0 grid place-items-center text-[13px] text-slate-500">Loading map…</div>}>
-            <MapView data={mapData} fitKey={fitKey} />
-          </Suspense>
-          <div className="absolute bottom-[18px] left-[18px] flex flex-col gap-1 rounded-lg border border-slate-200/90 bg-white/95 px-3.5 py-3 text-xs text-slate-800 shadow-lg">
-            <strong>{view === 'latest' ? 'Latest positions' : view === 'presence' ? 'Co-presence' : view === 'dwell' ? 'Dwell points' : view === 'trips' ? 'Trip route' : 'Playback'}</strong>
-            <span className="text-[11px] text-slate-500">{users.length} tracked {users.length === 1 ? 'person' : 'people'}</span>
-          </div>
-        </section>
+          )}
+        </main>
       </div>
-    </main>
+    </div>
   )
 }
 

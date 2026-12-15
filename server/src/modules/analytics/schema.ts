@@ -58,9 +58,10 @@ export interface TripSummary extends QueryResultRow {
 
 export interface SpeedSegment extends QueryResultRow {
   speed_kmh: number;
+  distance_meters: number;
   segment_start: Date;
   segment_end: Date;
-  transport_mode: "stationary" | "walking" | "cycling" | "vehicular";
+  transport_mode: "stationary" | "walking" | "vehicular";
   geojson: GeoJsonGeometry;
 }
 

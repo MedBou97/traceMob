@@ -1,6 +1,8 @@
+import { trackerName } from './trackerNames'
 import { useEffect, useRef } from 'react'
 import {
   LngLatBounds,
+  Marker,
   Map as MapLibreMap,
   NavigationControl,
   Popup,
@@ -15,7 +17,8 @@ type MapFeature = FeatureCollection<Geometry, Record<string, string | number | n
 
 type MapViewProps = {
   data: MapFeature
-  fitKey: number
+  fitKey: number | string
+  fitGeometry?: Geometry
 }
 
 const emptyData: MapFeature = {
@@ -55,9 +58,9 @@ function extendCoordinates(
   coordinates.forEach((value) => extendCoordinates(bounds, value))
 }
 
-function fitData(map: MapLibreMap, data: MapFeature) {
+function fitData(map: MapLibreMap, data: MapFeature, fitGeometry?: Geometry) {
   const bounds = new LngLatBounds()
-  for (const item of data.features) {
+  for (const item of fitGeometry ? [{ geometry: fitGeometry }] : data.features) {
     const geometry = item.geometry
     if (geometry.type === 'GeometryCollection') {
       geometry.geometries.forEach((child) =>
@@ -72,10 +75,12 @@ function fitData(map: MapLibreMap, data: MapFeature) {
   }
 }
 
-export function MapView({ data, fitKey }: MapViewProps) {
+export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const popupRef = useRef<Popup | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const latestDataRef = useRef(data)
+  const fitGeometryRef = useRef(fitGeometry)
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -100,46 +105,61 @@ export function MapView({ data, fitKey }: MapViewProps) {
         source: 'trace-data',
         filter: ['==', ['geometry-type'], 'LineString'],
         paint: {
-          'line-color': '#2563eb',
+          'line-color': ['coalesce', ['get', 'color'], '#126854'],
           'line-width': 4,
-          'line-opacity': 0.8,
+          'line-opacity': 0.95,
         },
       })
       map.addLayer({
         id: 'trace-points',
         type: 'circle',
         source: 'trace-data',
-        filter: ['==', ['geometry-type'], 'Point'],
+        filter: ['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'kind'], 'heat']],
         paint: {
           'circle-radius': 7,
           'circle-color': [
             'match',
             ['get', 'kind'],
+            'segment',
+            ['get', 'color'],
             'current',
-            '#dc2626',
+            '#c55437',
             'dwell',
-            '#f59e0b',
             '#2563eb',
+            '#126854',
           ],
           'circle-stroke-color': '#ffffff',
           'circle-stroke-width': 2,
         },
       })
-      map.on('click', 'trace-points', (event) => {
-        const properties = event.features?.[0]?.properties
+      map.on('click', (event) => {
+        const { x, y } = event.point
+        const hits = map.queryRenderedFeatures([[x - 4, y - 4], [x + 4, y + 4]], {
+          layers: ['trace-points', 'trace-lines'],
+        })
+        const properties = hits[0]?.properties
+        if (!properties || (!properties.details && hits[0].layer.id === 'trace-lines')) return
         const name = properties?.user
         const kind = properties?.kind
         const label =
           typeof name === 'string'
-            ? name
+            ? trackerName(name)
             : kind === 'current'
               ? 'Playback position'
               : kind === 'dwell'
                 ? `${properties?.duration ?? 'Candidate'} min stop`
                 : 'Location'
         const content = document.createElement('div')
-        content.textContent = label
-        new Popup().setLngLat(event.lngLat).setDOMContent(content).addTo(map)
+        content.style.whiteSpace = 'pre-line'
+        content.textContent = properties.details ?? label
+        popupRef.current?.remove()
+        popupRef.current = new Popup().setLngLat(event.lngLat).setDOMContent(content).addTo(map)
+      })
+      map.on('mousemove', 'trace-lines', event => {
+        if (event.features?.[0]?.properties.details) map.getCanvas().style.cursor = 'pointer'
+      })
+      map.on('mouseleave', 'trace-lines', () => {
+        map.getCanvas().style.cursor = ''
       })
       map.on('mouseenter', 'trace-points', () => {
         map.getCanvas().style.cursor = 'pointer'
@@ -147,7 +167,7 @@ export function MapView({ data, fitKey }: MapViewProps) {
       map.on('mouseleave', 'trace-points', () => {
         map.getCanvas().style.cursor = ''
       })
-      fitData(map, latestDataRef.current)
+      fitData(map, latestDataRef.current, fitGeometryRef.current)
     })
 
     return () => {
@@ -157,16 +177,35 @@ export function MapView({ data, fitKey }: MapViewProps) {
   }, [])
 
   useEffect(() => {
+    popupRef.current?.remove()
+    fitGeometryRef.current = fitGeometry
     latestDataRef.current = data
     const map = mapRef.current
     if (!map) return
     const source = map.getSource('trace-data') as GeoJSONSource | undefined
     source?.setData(data ?? emptyData)
+  }, [data, fitGeometry])
+
+  // MapLibre circle layers only support solid strokes.
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    const markers: Marker[] = []
+    for (const { properties, geometry } of data.features) {
+      if (properties.kind !== 'heat' || geometry.type !== 'Point') continue
+      const [lon, lat] = geometry.coordinates
+      const element = document.createElement('div')
+      element.className = properties.active ? 'visit-area active' : 'visit-area'
+      const size = Math.min(140, 60 * Math.sqrt(Number(properties.visits)))
+      element.style.width = element.style.height = `${size}px`
+      markers.push(new Marker({ element }).setLngLat([lon, lat]).addTo(map))
+    }
+    return () => markers.forEach(marker => marker.remove())
   }, [data])
 
   useEffect(() => {
     const map = mapRef.current
-    if (map?.getSource('trace-data')) fitData(map, latestDataRef.current)
+    if (map?.getSource('trace-data')) fitData(map, latestDataRef.current, fitGeometryRef.current)
   }, [fitKey])
 
   return <div className="h-full w-full" ref={containerRef} aria-label="Location map" />
