@@ -81,6 +81,8 @@ export interface PlaybackPoint extends QueryResultRow {
 
 export interface DwellPoint extends QueryResultRow {
   cluster_id: number;
+  easting: number;
+  northing: number;
   arrived_at: Date;
   departed_at: Date;
   duration_minutes: number;

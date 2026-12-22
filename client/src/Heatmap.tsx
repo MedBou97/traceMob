@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import type { FeatureCollection, Point } from 'geojson'
 import { api } from './api'
-import { groupPlaces, occupied, stamp, visitTimes, type Visit } from './heat'
+import { groupPlaces, occupied, stamp, visitTimes, type MetricPoint, type Visit } from './heat'
 import { trackerName } from './trackerNames'
 
 const MapView = lazy(() => import('./MapView').then(module => ({ default: module.MapView })))
@@ -13,7 +13,7 @@ type Props = {
   error: string
   onError: (reason: unknown) => void
 }
-type Stop = { arrived_at: string, departed_at: string, geojson: Point }
+type Stop = MetricPoint & { arrived_at: string, departed_at: string, geojson: Point }
 
 export function Heatmap(props: Props) {
   const ids = props.person ? [props.person] : props.users.map(u => u.user_id)
@@ -33,6 +33,7 @@ function HeatHistory({ users, person, selectPerson, fitKey, error, onError }: Pr
       const stops = await api<Stop[]>(`/users/${encodeURIComponent(user)}/dwell-points?eps=100&minMinutes=5`,
         { signal: controller.signal })
       return stops.map(stop => ({
+        easting: stop.easting, northing: stop.northing,
         user, start: Date.parse(stop.arrived_at), end: Date.parse(stop.departed_at), point: stop.geojson,
       }))
     })).then(results => {

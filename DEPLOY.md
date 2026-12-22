@@ -101,6 +101,21 @@ A successful request returns HTTP 200 with an empty JSON array once the broker a
 
 ## 5. Updating and backing up
 
+### Metric coordinates
+
+Compose runs `database/init.sql` and then `database/migrations/001_metric.sql` on new volumes. For an existing database, back up first and run the migration before starting the updated API and client. Adding the stored column rewrites the table and briefly blocks reads and writes. Schedule this during quiet traffic.
+
+```sh
+docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < database/migrations/001_metric.sql
+```
+
+GPS and GeoJSON use EPSG:4326. The generated `geom_metric` column, dwell centroids, heatmap grouping and proximity comparisons use EPSG:32635 (UTM 35N). The API includes dwell `easting` and `northing` in metres in that grid. Daily speed, distance and playback use `trajectory_metric` or its source points. Days entirely in zone 36N use EPSG:32636. A day crossing 30°E stays in 35N. The original `trajectory` column remains available in 4326.
+
+These projection choices target Istanbul and nearby tracks. Fixed-grid measurements lose accuracy farther outside the study area. Check coverage before using the app in another region. Never compare trajectories with different SRIDs directly.
+
+### Application updates
+
 Pull changes and rebuild/restart the services:
 
 ```sh

@@ -1,12 +1,4 @@
-/**
- * TraceMob analytics queries.
- * raw_locations.geom: geometry(Point, 4326)
- * v_user_trajectories.trajectory: MobilityDB tgeompoint
- *
- * Geographic speeds/distances cast temporal geometry to tgeogpoint,
- * whose distance units are meters (rather than SRID 4326 degrees).
- */
-
+// Distances and interpolation use projected metres. Return WGS84 GeoJSON to MapLibre.
 export const listUsersSql = `
 SELECT
   user_id,
@@ -36,10 +28,10 @@ SELECT
   start_time,
   end_time,
   ping_count::int AS ping_count,
-  ROUND((length(v.trajectory::tgeogpoint) / 1000)::numeric, 2)::float AS distance_km,
-  ROUND((twavg(speed(v.trajectory::tgeogpoint)) * 3.6)::numeric, 1)::float AS avg_speed_kmh,
-  ROUND((maxValue(speed(v.trajectory::tgeogpoint)) * 3.6)::numeric, 1)::float AS max_speed_kmh,
-  ST_AsGeoJSON(trajectory(v.trajectory))::json AS geojson
+  ROUND((length(v.trajectory_metric) / 1000)::numeric, 2)::float AS distance_km,
+  ROUND((twavg(speed(v.trajectory_metric)) * 3.6)::numeric, 1)::float AS avg_speed_kmh,
+  ROUND((maxValue(speed(v.trajectory_metric)) * 3.6)::numeric, 1)::float AS max_speed_kmh,
+  ST_AsGeoJSON(ST_Transform(trajectory(v.trajectory_metric), 4326))::json AS geojson
 FROM v_user_trajectories AS v
 WHERE user_id = $1
 ORDER BY start_time DESC;
@@ -52,20 +44,13 @@ ORDER BY start_time DESC;
  */
 export const speedProfileSql = `
 WITH selected_points AS (
-  SELECT DISTINCT ON (recorded_at)
-    geom,
-    recorded_at
-  FROM raw_locations
+  SELECT day_metric AS geom, recorded_at
+  FROM v_daily_points
   WHERE user_id = $1
-    AND recorded_at >= (
+    AND trip_day = (
       COALESCE($2::date, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Istanbul')::date)
       ::timestamp AT TIME ZONE 'Europe/Istanbul'
     )
-    AND recorded_at < (
-      (COALESCE($2::date, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Istanbul')::date) + 1)
-      ::timestamp AT TIME ZONE 'Europe/Istanbul'
-    )
-  ORDER BY recorded_at, accuracy, id
 ),
 ordered_points AS (
   SELECT
@@ -89,9 +74,9 @@ temporal_segments AS (
     geom,
     prev_time AS segment_start,
     recorded_at AS segment_end,
-    tgeogpointSeq(ARRAY[
-      tgeogpoint(prev_geom::geography, prev_time),
-      tgeogpoint(geom::geography, recorded_at)
+    tgeompointSeq(ARRAY[
+      tgeompoint(prev_geom, prev_time),
+      tgeompoint(geom, recorded_at)
     ]) AS segment_trajectory
   FROM valid_segments
 ),
@@ -114,7 +99,7 @@ SELECT
     WHEN speed_kmh < 6.0 THEN 'walking'
     ELSE 'vehicular'
   END AS transport_mode,
-  ST_AsGeoJSON(segment_geom)::json AS geojson
+  ST_AsGeoJSON(ST_Transform(segment_geom, 4326))::json AS geojson
 FROM calculated
 ORDER BY segment_start;
 `;
@@ -140,7 +125,7 @@ WHERE user_id <> previous_user
 export const coPresenceSql = `
 WITH samples AS (
   SELECT DISTINCT ON (user_id, recorded_at >= $1::timestamptz)
-    user_id, geom, recorded_at
+    user_id, geom_metric AS geom, recorded_at
   FROM raw_locations
   WHERE recorded_at BETWEEN $1::timestamptz - interval '5 minutes'
                         AND $1::timestamptz + interval '5 minutes'
@@ -168,9 +153,9 @@ positions AS (
 pairs AS (
   SELECT a.user_id AS user_a, b.user_id AS user_b,
     a.geom AS pos_a, b.geom AS pos_b,
-    round(ST_Distance(a.geom::geography, b.geom::geography)::numeric, 1)::float AS distance_meters
+    round(ST_Distance(a.geom, b.geom)::numeric, 1)::float AS distance_meters
   FROM positions a JOIN positions b ON a.user_id < b.user_id
-    AND ST_DWithin(a.geom::geography, b.geom::geography, $2::float)
+    AND ST_DWithin(a.geom, b.geom, $2::float)
 ),
 results AS (
   SELECT * FROM pairs
@@ -181,8 +166,8 @@ results AS (
     SELECT 1 FROM pairs WHERE p.user_id IN (user_a, user_b)
   )
 )
-SELECT user_a, user_b, ST_AsGeoJSON(pos_a)::json AS pos_a,
-  ST_AsGeoJSON(pos_b)::json AS pos_b, distance_meters
+SELECT user_a, user_b, ST_AsGeoJSON(ST_Transform(pos_a, 4326))::json AS pos_a,
+  ST_AsGeoJSON(ST_Transform(pos_b, 4326))::json AS pos_b, distance_meters
 FROM results
 ORDER BY distance_meters, user_a, user_b;
 `;
@@ -201,21 +186,21 @@ WITH time_series AS (
 interpolated AS (
   SELECT
     ts.t AS timestamp,
-    valueAtTimestamp(v.trajectory, ts.t) AS geom,
+    valueAtTimestamp(v.trajectory_metric, ts.t) AS geom,
     ROUND(
-      (valueAtTimestamp(speed(v.trajectory::tgeogpoint), ts.t) * 3.6)::numeric,
+      (valueAtTimestamp(speed(v.trajectory_metric), ts.t) * 3.6)::numeric,
       1
     )::float AS current_speed_kmh
   FROM time_series AS ts
   CROSS JOIN v_user_trajectories AS v
   WHERE v.user_id = $1
-    AND startTimestamp(v.trajectory) <= ts.t
-    AND endTimestamp(v.trajectory) >= ts.t
+    AND startTimestamp(v.trajectory_metric) <= ts.t
+    AND endTimestamp(v.trajectory_metric) >= ts.t
 )
 SELECT
   timestamp,
   current_speed_kmh,
-  ST_AsGeoJSON(geom)::json AS point_geojson
+  ST_AsGeoJSON(ST_Transform(geom, 4326))::json AS point_geojson
 FROM interpolated
 WHERE geom IS NOT NULL
 ORDER BY timestamp ASC;
@@ -232,7 +217,7 @@ export const dwellPointsSql = `
 WITH RECURSIVE
   deduplicated AS (
     SELECT DISTINCT ON (recorded_at)
-      geom,
+      geom_metric AS geom,
       recorded_at
     FROM raw_locations
     WHERE user_id = $1
@@ -265,8 +250,8 @@ WITH RECURSIVE
       CASE
         WHEN p.recorded_at - v.previous_time <= INTERVAL '10 minutes'
           AND ST_DWithin(
-            p.geom::geography,
-            v.anchor_geom::geography,
+            p.geom,
+            v.anchor_geom,
             $2::double precision
           )
         THEN v.anchor_geom
@@ -276,8 +261,8 @@ WITH RECURSIVE
       CASE
         WHEN p.recorded_at - v.previous_time <= INTERVAL '10 minutes'
           AND ST_DWithin(
-            p.geom::geography,
-            v.anchor_geom::geography,
+            p.geom,
+            v.anchor_geom,
             $2::double precision
           )
         THEN v.visit_id
@@ -306,7 +291,9 @@ SELECT
   departed_at,
   ROUND(duration_minutes::numeric, 1)::float AS duration_minutes,
   point_count,
-  ST_AsGeoJSON(dwell_geom)::json AS geojson
+  ST_X(dwell_geom) AS easting,
+  ST_Y(dwell_geom) AS northing,
+  ST_AsGeoJSON(ST_Transform(dwell_geom, 4326))::json AS geojson
 FROM dwells
 ORDER BY arrived_at DESC;
 `;
