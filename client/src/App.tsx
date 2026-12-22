@@ -27,6 +27,8 @@ type LatestPosition = {
 }
 
 type Trip = {
+  trip_id: string
+  duration_seconds: number
   trip_day: string
   start_time: string
   end_time: string
@@ -63,6 +65,17 @@ type MapData = FeatureCollection<Geometry, Properties>
 
 const dateOptions = { day: '2-digit', month: '2-digit', year: '2-digit' } as const
 const tripDate = new Intl.DateTimeFormat('en-GB', { ...dateOptions, timeZone: 'Europe/Istanbul' })
+const tripClock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', timeStyle: 'short' })
+const playbackClock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', timeStyle: 'medium' })
+
+function tripHours(trip: Trip) {
+  const start = new Date(trip.start_time)
+  const end = new Date(trip.end_time)
+  const clock = trip.duration_seconds < 60 ? playbackClock : tripClock
+  const endDay = tripDate.format(start) === tripDate.format(end) ? '' : tripDate.format(end) + ' '
+  return `${clock.format(start)} – ${endDay}${clock.format(end)}`
+}
+
 const localDate = new Intl.DateTimeFormat('en-GB', dateOptions)
 
 function displayDateTime(value: string, seconds = false) {
@@ -85,8 +98,8 @@ const resultCardClass = 'result'
 
 const views = {
   latest: { title: 'Latest positions', icon: LocateFixed, description: 'See the last recorded location for each person.' },
-  trips: { title: 'Daily trips', icon: Route, description: 'Explore daily routes, distances and GPS samples.' },
-  playback: { title: 'Playback', icon: CirclePlay, description: 'Choose a daily trip to replay or scrub through its route.' },
+  trips: { title: 'Daily trips', icon: Route, description: 'Trips split at stops lasting at least 25 minutes or GPS gaps over 15 minutes. Times are in Istanbul.' },
+  playback: { title: 'Playback', icon: CirclePlay, description: 'Select a trip to replay its route. Times are in Istanbul.' },
   heat: { title: 'Heatmap', icon: Flame, description: 'Larger circles show more visits. The darker circle shows the selected stop.' },
   dwell: { title: 'Dwell points', icon: MapPinCheck, description: 'Explore places where someone may have stopped.' },
 }
@@ -171,9 +184,7 @@ function App() {
   useEffect(() => {
     if (view !== 'trips' || !session || !selectedUser || !selectedTrip) return
     const controller = new AbortController()
-    // trip_day is Istanbul midnight, which falls on the previous UTC date.
-    const date = new Date(selectedTrip.trip_day).toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' })
-    api<Segment[]>(`/users/${encodeURIComponent(selectedUser)}/speed-profile?date=${date}`, {
+    api<Segment[]>(`/users/${encodeURIComponent(selectedUser)}/speed-profile?tripId=${selectedTrip.trip_id}`, {
       signal: controller.signal,
     }).then(result => {
       if (!controller.signal.aborted) setProfile({ trip: selectedTrip, segments: result })
@@ -247,6 +258,7 @@ function App() {
     setIsPlaying(false)
     try {
       const query = new URLSearchParams({
+        tripId: trip.trip_id,
         start: trip.start_time,
         end: trip.end_time,
         step: String(Math.max(1, Math.min(60, Math.ceil(
@@ -284,7 +296,18 @@ function App() {
     }
   }
 
+  const tripDays = useMemo(() => {
+    const days = new Map<string, Trip[]>()
+    for (const trip of trips ?? []) {
+      const group = days.get(trip.trip_day)
+      if (group) group.push(trip)
+      else days.set(trip.trip_day, [trip])
+    }
+    return Array.from(days)
+  }, [trips])
   const currentPlayback = playback[playbackIndex]
+  const playbackLabel = currentPlayback && tripDate.format(new Date(currentPlayback.timestamp)) +
+    ' ' + playbackClock.format(new Date(currentPlayback.timestamp))
   const mapData = useMemo<MapData>(() => {
     if (view === 'latest') {
       const filtered = latest.filter(
@@ -480,35 +503,40 @@ function App() {
                     </button>
                   ) : !selectedUser ? <p>Select a person to see their trips.</p> : null}
                   {view === 'playback' && loading && <p role="status">{trips ? 'Loading playback…' : 'Loading trips…'}</p>}
-                  {trips?.length === 0 && <p>No daily trips available for this person.</p>}
+                  {trips?.length === 0 && <p>No trips available for this person.</p>}
                   <div className="flex flex-col gap-2">
-                    {trips?.map(trip => (
-                      <button
-                        className={resultCardClass}
-                        disabled={loading}
-                        aria-pressed={(view === 'playback' ? playbackTrip : selectedTrip)?.start_time === trip.start_time}
-                        key={trip.start_time}
-                        onClick={() => {
-                          if (view === 'playback') {
-                            void loadPlayback(trip)
-                          } else {
-                            setSelectedTrip(trip)
-                            setFitKey(current => current + 1)
-                          }
-                        }}
-                      >
-                        <strong className="flex items-center justify-between">
-                          {tripDate.format(new Date(trip.trip_day))}
-                          {view === 'playback' && <CirclePlay size={18} />}
-                        </strong>
-                        <span className="text-[var(--muted)]">{trip.distance_km} km · {trip.ping_count} points</span>
-                        {view === 'trips' && selectedTrip === trip && (
-                          segments === undefined ? <span>Loading movement estimates…</span>
-                            : segments === null ? <span>Movement estimates unavailable. Showing the daily route.</span>
-                            : !segments.length ? <span>No readings within 10 minutes of each other. Showing the daily route.</span>
-                            : <MovementSummary segments={segments} />
-                        )}
-                      </button>
+                    {tripDays.map(([day, daily]) => (
+                      <section key={day} className="grid gap-2">
+                        <h3 className="mt-2 text-sm font-bold">{tripDate.format(new Date(day))} · {daily.length} {daily.length === 1 ? 'trip' : 'trips'}</h3>
+                        {daily.map((trip, i) => (
+                          <button
+                            className={resultCardClass}
+                            disabled={loading}
+                            aria-pressed={(view === 'playback' ? playbackTrip : selectedTrip)?.trip_id === trip.trip_id}
+                            key={trip.trip_id}
+                            onClick={() => {
+                              if (view === 'playback') {
+                                void loadPlayback(trip)
+                              } else {
+                                setSelectedTrip(trip)
+                                setFitKey(current => current + 1)
+                              }
+                            }}
+                          >
+                            <strong className="flex items-center justify-between">
+                              Trip {daily.length - i} · {tripHours(trip)}
+                              {view === 'playback' && <CirclePlay size={18} />}
+                            </strong>
+                            <span className="text-[var(--muted)]">{trip.distance_km} km · {trip.duration_seconds < 60 ? `${trip.duration_seconds} s` : `${Math.round(trip.duration_seconds / 60)} min`} · {trip.ping_count} points</span>
+                            {view === 'trips' && selectedTrip === trip && (
+                              segments === undefined ? <span>Loading movement estimates…</span>
+                                : segments === null ? <span>Movement estimates unavailable. Showing the trip route.</span>
+                                : !segments.length ? <span>No movement estimates. Showing the trip route.</span>
+                                : <MovementSummary segments={segments} />
+                            )}
+                          </button>
+                        ))}
+                      </section>
                     ))}
                   </div>
                 </>
@@ -561,12 +589,12 @@ function App() {
                     {isPlaying ? 'Pause' : playbackIndex === playback.length - 1 ? 'Replay' : 'Play'}
                   </button>
                   <input type="range" min="0" max={playback.length - 1} value={playbackIndex}
-                    aria-label="Playback position" aria-valuetext={displayDateTime(currentPlayback.timestamp, true)}
+                    aria-label="Playback position" aria-valuetext={playbackLabel}
                     onChange={event => {
                       setIsPlaying(false)
                       setPlaybackIndex(Number(event.target.value))
                     }} />
-                  <span>{displayDateTime(currentPlayback.timestamp, true)}</span>
+                  <span>{playbackLabel}</span>
                   <span>{currentPlayback.current_speed_kmh ?? '—'} km/h</span>
                 </section>
               )}

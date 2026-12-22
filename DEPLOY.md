@@ -103,7 +103,7 @@ A successful request returns HTTP 200 with an empty JSON array once the broker a
 
 ### Metric coordinates
 
-Compose runs `database/init.sql` and then `database/migrations/001_metric.sql` on new volumes. For an existing database, back up first and run the migration before starting the updated API and client. Adding the stored column rewrites the table and briefly blocks reads and writes. Schedule this during quiet traffic.
+Compose runs `database/init.sql` and then the metric and trip migrations in order on new volumes. For an existing database, back up first and run the migration before starting the updated API and client. Adding the stored column rewrites the table and briefly blocks reads and writes. Schedule this during quiet traffic.
 
 ```sh
 docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
@@ -113,6 +113,19 @@ docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 --single-transaction
 GPS and GeoJSON use EPSG:4326. The generated `geom_metric` column, dwell centroids, heatmap grouping and proximity comparisons use EPSG:32635 (UTM 35N). The API includes dwell `easting` and `northing` in metres in that grid. Daily speed, distance and playback use `trajectory_metric` or its source points. Days entirely in zone 36N use EPSG:32636. A day crossing 30°E stays in 35N. The original `trajectory` column remains available in 4326.
 
 These projection choices target Istanbul and nearby tracks. Fixed-grid measurements lose accuracy farther outside the study area. Check coverage before using the app in another region. Never compare trajectories with different SRIDs directly.
+
+### Trip segmentation
+
+For existing volumes, run this after the metric migration and before deploying the updated server and client.
+
+```sh
+docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < database/migrations/002_trips.sql
+```
+
+The `v_user_trips` view uses deduplicated GPS readings. A gap over 15 minutes starts a new track. Readings within 200 metres of a fixed anchor for at least 25 minutes form a stop. The incoming trip ends at the first stop reading and the next starts at the last one. Only trips with at least four distinct timestamps and a leg reaching 1 km/h are shown. These are estimates from sampled positions. The independent dwell detector retains its own thresholds.
+
+Trips are grouped by Istanbul departure day, including trips that cross midnight. Every trip uses one projected grid. The old daily view remains available. Trip IDs are departure timestamps in microseconds scoped to each tracker, so late readings can change the segmentation. Use the returned `trip_id` as `tripId` for speed profiles and playback. Playback also requires the desired start and end timestamps. Date-only speed profiles include all trips departing that day.
 
 ### Application updates
 

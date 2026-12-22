@@ -179,7 +179,8 @@ export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
         request.params.userId,
         request.query.start,
         request.query.end,
-        request.query.step ?? 5
+        request.query.step ?? 5,
+        request.query.tripId
       );
     }
   );

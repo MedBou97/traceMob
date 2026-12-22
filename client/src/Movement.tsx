@@ -37,7 +37,7 @@ export function MovementSummary({ segments }: { segments: Segment[] }) {
           </span>
         )
       })}
-      <small>Gaps over 10 minutes are excluded. Select a segment on the map for details.</small>
+      <small>Select a segment on the map for details.</small>
     </span>
   )
 }

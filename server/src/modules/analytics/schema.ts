@@ -6,6 +6,7 @@ export interface UserParams {
 }
 
 export interface DateQuery {
+  tripId?: string;
   date?: string;
 }
 
@@ -15,6 +16,7 @@ export interface CoPresenceQuery {
 }
 
 export interface PlaybackQuery {
+  tripId?: string;
   start: string;
   end: string;
   step?: number;
@@ -46,6 +48,8 @@ export interface LatestPosition extends QueryResultRow {
 }
 
 export interface TripSummary extends QueryResultRow {
+  trip_id: string;
+  duration_seconds: number;
   trip_day: Date;
   start_time: Date;
   end_time: Date;
@@ -57,6 +61,7 @@ export interface TripSummary extends QueryResultRow {
 }
 
 export interface SpeedSegment extends QueryResultRow {
+  trip_id: string;
   speed_kmh: number;
   distance_meters: number;
   segment_start: Date;
@@ -94,7 +99,10 @@ export const UserParamsSchema = Type.Object({
   userId: Type.String({ minLength: 1, maxLength: 256 })
 });
 
+const tripId = Type.Optional(Type.String({ pattern: "^-?[0-9]{1,20}$" }));
+
 export const DateQuerySchema = Type.Object({
+  tripId,
   date: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))
 });
 
@@ -104,6 +112,7 @@ export const CoPresenceQuerySchema = Type.Object({
 });
 
 export const PlaybackQuerySchema = Type.Object({
+  tripId,
   start: Type.String({ minLength: 1, maxLength: 64 }),
   end: Type.String({ minLength: 1, maxLength: 64 }),
   step: Type.Optional(Type.Integer({ minimum: 1, maximum: 3600 }))

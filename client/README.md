@@ -1,6 +1,6 @@
 # TraceMob client
 
-The client is a React/TypeScript MapLibre dashboard styled with Tailwind CSS. It provides login, latest positions, per-user trips, date-range playback, co-presence, and candidate dwell points.
+The client is a React/TypeScript MapLibre dashboard styled with Tailwind CSS. It provides login, latest positions, segmented trips grouped by departure day, individual trip playback, a visit heatmap, and candidate dwell points.
 
 ## Local development
 

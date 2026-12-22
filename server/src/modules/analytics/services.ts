@@ -45,7 +45,8 @@ export async function getSpeedProfile(
 ): Promise<SpeedSegment[]> {
   const { rows } = await db.query<SpeedSegment>(speedProfileSql, [
     userId,
-    query.date ?? null
+    query.date ?? null,
+    query.tripId ?? null
   ]);
   return rows;
 }
@@ -72,13 +73,15 @@ export async function getPlayback(
   userId: string,
   start: string,
   end: string,
-  step: number
+  step: number,
+  tripId?: string
 ): Promise<PlaybackPoint[]> {
   const { rows } = await db.query<PlaybackPoint>(playbackSql, [
     userId,
     start,
     end,
-    step
+    step,
+    tripId ?? null
   ]);
   return rows;
 }

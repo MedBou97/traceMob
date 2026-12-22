@@ -21,10 +21,12 @@ FROM raw_locations
 ORDER BY user_id, recorded_at DESC, accuracy ASC, id ASC;
 `;
 
-/** One row per user/day, as defined by v_user_trajectories. */
+/** One row per journey, grouped by its Istanbul departure day. */
 export const listUserTripsSql = `
 SELECT
+  trip_id,
   trip_day,
+  extract(epoch FROM end_time - start_time)::float AS duration_seconds,
   start_time,
   end_time,
   ping_count::int AS ping_count,
@@ -32,44 +34,28 @@ SELECT
   ROUND((twavg(speed(v.trajectory_metric)) * 3.6)::numeric, 1)::float AS avg_speed_kmh,
   ROUND((maxValue(speed(v.trajectory_metric)) * 3.6)::numeric, 1)::float AS max_speed_kmh,
   ST_AsGeoJSON(ST_Transform(trajectory(v.trajectory_metric), 4326))::json AS geojson
-FROM v_user_trajectories AS v
+FROM v_user_trips AS v
 WHERE user_id = $1
 ORDER BY start_time DESC;
 `;
 
-/**
- * Select one sample per timestamp (lowest accuracy value wins), then
- * calculate speed for consecutive samples at most 10 minutes apart.
- * The API's date is interpreted in the Europe/Istanbul calendar.
- */
+// Adjacent samples always belong to the same trip, including in day-wide responses.
 export const speedProfileSql = `
-WITH selected_points AS (
-  SELECT day_metric AS geom, recorded_at
-  FROM v_daily_points
+WITH valid_segments AS (
+  SELECT trip_id, sample_points[i-1] AS prev_geom, sample_points[i] AS geom,
+    sample_times[i-1] AS prev_time, sample_times[i] AS recorded_at
+  FROM v_user_trips
+  CROSS JOIN LATERAL generate_series(2, cardinality(sample_times)) AS i
   WHERE user_id = $1
-    AND trip_day = (
+    AND ($3::text IS NULL OR trip_id = $3)
+    AND (($3 IS NOT NULL AND $2::date IS NULL) OR trip_day = (
       COALESCE($2::date, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Istanbul')::date)
       ::timestamp AT TIME ZONE 'Europe/Istanbul'
-    )
-),
-ordered_points AS (
-  SELECT
-    geom,
-    recorded_at,
-    LAG(geom) OVER w AS prev_geom,
-    LAG(recorded_at) OVER w AS prev_time
-  FROM selected_points
-  WINDOW w AS (ORDER BY recorded_at)
-),
-valid_segments AS (
-  SELECT *
-  FROM ordered_points
-  WHERE prev_geom IS NOT NULL
-    AND recorded_at - prev_time
-        BETWEEN INTERVAL '1 second' AND INTERVAL '10 minutes'
+    ))
 ),
 temporal_segments AS (
   SELECT
+    trip_id,
     prev_geom,
     geom,
     prev_time AS segment_start,
@@ -82,6 +68,7 @@ temporal_segments AS (
 ),
 calculated AS (
   SELECT
+    trip_id,
     segment_start,
     segment_end,
     ST_MakeLine(prev_geom, geom) AS segment_geom,
@@ -90,6 +77,7 @@ calculated AS (
   FROM temporal_segments
 )
 SELECT
+  trip_id,
   speed_kmh,
   distance_meters,
   segment_start,
@@ -192,10 +180,10 @@ interpolated AS (
       1
     )::float AS current_speed_kmh
   FROM time_series AS ts
-  CROSS JOIN v_user_trajectories AS v
+  CROSS JOIN v_user_trips AS v
   WHERE v.user_id = $1
-    AND startTimestamp(v.trajectory_metric) <= ts.t
-    AND endTimestamp(v.trajectory_metric) >= ts.t
+    AND ($5::text IS NULL OR v.trip_id = $5)
+    AND ts.t BETWEEN v.start_time AND v.end_time
 )
 SELECT
   timestamp,
