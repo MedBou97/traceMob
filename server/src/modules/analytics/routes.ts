@@ -3,11 +3,14 @@ import {
   AnalyticsArrayResponseSchema,
   CoPresenceQuery,
   CoPresenceQuerySchema,
+  TripRangeQuery,
+  TripRangeQuerySchema,
   DateQuery,
   DateQuerySchema,
   DwellQuery,
   DwellQuerySchema,
   ErrorSchema,
+  validBounds,
   isValidDate,
   isValidIsoTimestamp,
   PlaybackQuery,
@@ -63,22 +66,36 @@ export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
     }
   );
 
-  app.get<{ Params: UserParams }>(
+  app.get<{ Params: UserParams; Querystring: TripRangeQuery }>(
     "/users/:userId/trips",
     {
       schema: {
         params: UserParamsSchema,
+        querystring: TripRangeQuerySchema,
         response: {
           200: AnalyticsArrayResponseSchema,
+          400: ErrorSchema,
           503: ErrorSchema
         }
       }
     },
     async (request, reply) => {
+      const { from, to, bbox } = request.query;
+      if (bbox !== undefined && !validBounds(bbox)) {
+        return reply.status(400).send({ error: "Expected bbox in west,south,east,north order" });
+      }
+      for (const date of [from, to]) {
+        if (date !== undefined && (date.startsWith("0000") || !isValidDate(date))) {
+          return reply.status(400).send({ error: "Use valid YYYY-MM-DD dates" });
+        }
+      }
+      if (from && to && from > to) {
+        return reply.status(400).send({ error: "from must be on or before to" });
+      }
       if (!app.db) {
         return reply.status(503).send({ error: "Database is unavailable" });
       }
-      return listUserTrips(app.db, request.params.userId);
+      return listUserTrips(app.db, request.params.userId, request.query);
     }
   );
 
@@ -179,7 +196,8 @@ export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
         request.params.userId,
         request.query.start,
         request.query.end,
-        request.query.step ?? 5
+        request.query.step ?? 5,
+        request.query.tripId
       );
     }
   );

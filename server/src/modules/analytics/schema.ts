@@ -5,7 +5,15 @@ export interface UserParams {
   userId: string;
 }
 
+export interface TripRangeQuery {
+  bbox?: string;
+  from?: string;
+  to?: string;
+}
+
 export interface DateQuery {
+  matchWalking?: boolean;
+  tripId?: string;
   date?: string;
 }
 
@@ -15,6 +23,7 @@ export interface CoPresenceQuery {
 }
 
 export interface PlaybackQuery {
+  tripId?: string;
   start: string;
   end: string;
   step?: number;
@@ -46,6 +55,8 @@ export interface LatestPosition extends QueryResultRow {
 }
 
 export interface TripSummary extends QueryResultRow {
+  trip_id: string;
+  duration_seconds: number;
   trip_day: Date;
   start_time: Date;
   end_time: Date;
@@ -57,6 +68,8 @@ export interface TripSummary extends QueryResultRow {
 }
 
 export interface SpeedSegment extends QueryResultRow {
+  matched_path?: { type: "LineString"; coordinates: number[][] };
+  trip_id: string;
   speed_kmh: number;
   distance_meters: number;
   segment_start: Date;
@@ -81,6 +94,8 @@ export interface PlaybackPoint extends QueryResultRow {
 
 export interface DwellPoint extends QueryResultRow {
   cluster_id: number;
+  easting: number;
+  northing: number;
   arrived_at: Date;
   departed_at: Date;
   duration_minutes: number;
@@ -92,7 +107,25 @@ export const UserParamsSchema = Type.Object({
   userId: Type.String({ minLength: 1, maxLength: 256 })
 });
 
+const tripId = Type.Optional(Type.String({ pattern: "^-?[0-9]{1,20}$" }));
+
+export function validBounds(value: string): boolean {
+  const parts = value.split(",");
+  if (parts.length !== 4 || !parts.every(part => /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(part))) return false;
+  const [west, south, east, north] = parts.map(Number);
+  return west >= -180 && west < east && east <= 180 &&
+    south >= -90 && south < north && north <= 90;
+}
+
+export const TripRangeQuerySchema = Type.Object({
+  bbox: Type.Optional(Type.String({ maxLength: 128 })),
+  from: Type.Optional(Type.String()),
+  to: Type.Optional(Type.String())
+});
+
 export const DateQuerySchema = Type.Object({
+  matchWalking: Type.Optional(Type.Boolean()),
+  tripId,
   date: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))
 });
 
@@ -102,6 +135,7 @@ export const CoPresenceQuerySchema = Type.Object({
 });
 
 export const PlaybackQuerySchema = Type.Object({
+  tripId,
   start: Type.String({ minLength: 1, maxLength: 64 }),
   end: Type.String({ minLength: 1, maxLength: 64 }),
   step: Type.Optional(Type.Integer({ minimum: 1, maximum: 3600 }))

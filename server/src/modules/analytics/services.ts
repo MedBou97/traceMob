@@ -1,6 +1,8 @@
+import { matchWalking } from "./walking.js";
 import type { Pool } from "pg";
 import type {
   CoPresence,
+  TripRangeQuery,
   DateQuery,
   DwellPoint,
   LatestPosition,
@@ -32,9 +34,13 @@ export async function listLatestPositions(db: Pool): Promise<LatestPosition[]> {
 
 export async function listUserTrips(
   db: Pool,
-  userId: string
+  userId: string,
+  query: TripRangeQuery = {}
 ): Promise<TripSummary[]> {
-  const { rows } = await db.query<TripSummary>(listUserTripsSql, [userId]);
+  const { rows } = await db.query<TripSummary>(listUserTripsSql, [
+    userId, query.from ?? null, query.to ?? null,
+    query.bbox?.split(",").map(Number) ?? null
+  ]);
   return rows;
 }
 
@@ -45,9 +51,10 @@ export async function getSpeedProfile(
 ): Promise<SpeedSegment[]> {
   const { rows } = await db.query<SpeedSegment>(speedProfileSql, [
     userId,
-    query.date ?? null
+    query.date ?? null,
+    query.tripId ?? null
   ]);
-  return rows;
+  return query.matchWalking && query.tripId ? matchWalking(rows) : rows;
 }
 
 export async function getLatestOverlap(db: Pool) {
@@ -72,13 +79,15 @@ export async function getPlayback(
   userId: string,
   start: string,
   end: string,
-  step: number
+  step: number,
+  tripId?: string
 ): Promise<PlaybackPoint[]> {
   const { rows } = await db.query<PlaybackPoint>(playbackSql, [
     userId,
     start,
     end,
-    step
+    step,
+    tripId ?? null
   ]);
   return rows;
 }

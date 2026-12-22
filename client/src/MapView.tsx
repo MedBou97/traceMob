@@ -1,3 +1,5 @@
+import type { TripBounds } from './tripQuery'
+import { Scan } from 'lucide-react'
 import { trackerName } from './trackerNames'
 import { useEffect, useRef } from 'react'
 import {
@@ -16,6 +18,9 @@ import type { FeatureCollection, Geometry } from 'geojson'
 type MapFeature = FeatureCollection<Geometry, Record<string, string | number | null>>
 
 type MapViewProps = {
+  area?: TripBounds
+  onArea?: (bounds: TripBounds) => void
+  areaDisabled?: boolean
   data: MapFeature
   fitKey: number | string
   fitGeometry?: Geometry
@@ -75,10 +80,20 @@ function fitData(map: MapLibreMap, data: MapFeature, fitGeometry?: Geometry) {
   }
 }
 
-export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
+function areaData(area?: TripBounds): MapFeature {
+  if (!area) return emptyData
+  const [w, s, e, n] = area
+  return { type: 'FeatureCollection', features: [{
+    type: 'Feature', properties: {},
+    geometry: { type: 'Polygon', coordinates: [[[w,s], [e,s], [e,n], [w,n], [w,s]]] },
+  }] }
+}
+
+export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const popupRef = useRef<Popup | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
+  const areaRef = useRef(area)
   const latestDataRef = useRef(data)
   const fitGeometryRef = useRef(fitGeometry)
 
@@ -95,6 +110,15 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
     mapRef.current = map
     map.addControl(new NavigationControl(), 'top-right')
     map.on('load', () => {
+      map.addSource('trip-area', { type: 'geojson', data: areaData(areaRef.current) })
+      map.addLayer({
+        id: 'area-fill', type: 'fill', source: 'trip-area',
+        paint: { 'fill-color': '#0f766e', 'fill-opacity': 0.1 },
+      })
+      map.addLayer({
+        id: 'area-border', type: 'line', source: 'trip-area',
+        paint: { 'line-color': '#0f766e', 'line-width': 2, 'line-dasharray': [4, 2] },
+      })
       map.addSource('trace-data', {
         type: 'geojson',
         data: latestDataRef.current,
@@ -186,6 +210,11 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
     source?.setData(data ?? emptyData)
   }, [data, fitGeometry])
 
+  useEffect(() => {
+    areaRef.current = area
+    mapRef.current?.getSource<GeoJSONSource>('trip-area')?.setData(areaData(area))
+  }, [area])
+
   // MapLibre circle layers only support solid strokes.
   useEffect(() => {
     const map = mapRef.current
@@ -208,5 +237,19 @@ export function MapView({ data, fitKey, fitGeometry }: MapViewProps) {
     if (map?.getSource('trace-data')) fitData(map, latestDataRef.current, fitGeometryRef.current)
   }, [fitKey])
 
-  return <div className="h-full w-full" ref={containerRef} aria-label="Location map" />
+  function searchView() {
+    const bounds = mapRef.current?.getBounds()
+    if (!bounds || !onArea) return
+    const west = Math.max(-180, bounds.getWest())
+    const east = Math.min(180, bounds.getEast())
+    if (west < east) onArea([west, bounds.getSouth(), east, bounds.getNorth()])
+  }
+
+  return <>
+    <div className="h-full w-full" ref={containerRef} aria-label="Location map" />
+    {onArea && <button className="button secondary absolute top-3 left-3 shadow-md"
+      disabled={areaDisabled} onClick={searchView} title="Find trips that enter or cross the visible map">
+      <Scan size={16} />Search this area
+    </button>}
+  </>
 }
