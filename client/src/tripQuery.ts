@@ -10,7 +10,9 @@ export function isoDate(value: string) {
   return Number.isFinite(date.getTime()) && date.toISOString().startsWith(iso) ? iso : null
 }
 
-export function tripQuery(range: Range) {
+export type TripBounds = [west: number, south: number, east: number, north: number]
+
+export function tripQuery(range: Range, bounds?: TripBounds) {
   const from = isoDate(range.from)
   const to = isoDate(range.to)
   if (from === null || to === null) return { error: 'Enter valid dates in dd/mm/yy format.' }
@@ -18,5 +20,6 @@ export function tripQuery(range: Range) {
   const params = new URLSearchParams()
   if (from) params.set('from', from)
   if (to) params.set('to', to)
+  if (bounds) params.set('bbox', bounds.join(','))
   return { suffix: params.size ? '?' + params : '' }
 }

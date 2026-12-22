@@ -10,6 +10,7 @@ import {
   DwellQuery,
   DwellQuerySchema,
   ErrorSchema,
+  validBounds,
   isValidDate,
   isValidIsoTimestamp,
   PlaybackQuery,
@@ -79,7 +80,10 @@ export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
       }
     },
     async (request, reply) => {
-      const { from, to } = request.query;
+      const { from, to, bbox } = request.query;
+      if (bbox !== undefined && !validBounds(bbox)) {
+        return reply.status(400).send({ error: "Expected bbox in west,south,east,north order" });
+      }
       for (const date of [from, to]) {
         if (date !== undefined && (date.startsWith("0000") || !isValidDate(date))) {
           return reply.status(400).send({ error: "Use valid YYYY-MM-DD dates" });

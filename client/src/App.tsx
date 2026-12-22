@@ -1,5 +1,5 @@
 import { TripDates } from './TripDates'
-import { emptyRange, tripQuery } from './tripQuery'
+import { emptyRange, tripQuery, type TripBounds } from './tripQuery'
 import { api, ApiError } from './api'
 import { Heatmap } from './Heatmap'
 import { trackerName } from './trackerNames'
@@ -119,10 +119,16 @@ function App() {
   const [latest, setLatest] = useState<LatestPosition[]>([])
   const [selectedUser, setSelectedUser] = useState('')
   const [view, setView] = useState<View>('latest')
+  const [area, setArea] = useState<TripBounds>()
   const [range, setRange] = useState(emptyRange)
   const dateError = tripQuery(range).error
-  const [trips, setTrips] = useState<Trip[] | null>(null)
-  const [selectedTrip, setSelectedTrip] = useState<Trip | null>(null)
+  const [allTrips, setAllTrips] = useState<Trip[] | null>(null)
+  const [areaTrips, setAreaTrips] = useState<Trip[] | null>(null)
+  const activeArea = view === 'trips' ? area : undefined
+  const trips = activeArea ? areaTrips : allTrips
+  const [chosenTrip, setSelectedTrip] = useState<Trip | null>(null)
+  const dailyTrips = area ? areaTrips : allTrips
+  const selectedTrip = chosenTrip && dailyTrips?.includes(chosenTrip) ? chosenTrip : dailyTrips?.[0] ?? null
   const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null } | null>(null)
   const segments = profile?.trip === selectedTrip ? profile.segments : undefined
   const [playback, setPlayback] = useState<PlaybackPoint[]>([])
@@ -227,6 +233,7 @@ function App() {
       setSession(null)
       setUsers([])
       setLatest([])
+      setArea(undefined)
       setRange(emptyRange)
       selectPerson('')
       setDwells([])
@@ -235,7 +242,8 @@ function App() {
   }
 
   function clearTrips() {
-    setTrips(null)
+    setAllTrips(null)
+    setAreaTrips(null)
     setPlaybackTrip(null)
     setProfile(null)
     setSelectedTrip(null)
@@ -250,8 +258,17 @@ function App() {
     clearTrips()
   }
 
-  async function loadTrips(userId: string, dates = range) {
-    const query = tripQuery(dates)
+  function filterArea(bounds?: TripBounds) {
+    setArea(bounds)
+    setError('')
+    setAreaTrips(null)
+    setSelectedTrip(null)
+    setProfile(null)
+    if (selectedUser) void loadTrips(selectedUser, range, bounds)
+  }
+
+  async function loadTrips(userId: string, dates = range, bounds?: TripBounds) {
+    const query = tripQuery(dates, bounds)
     if (!userId || query.error) return
     setLoading(true)
     setError('')
@@ -259,8 +276,8 @@ function App() {
       const result = await api<Trip[]>(
         `/users/${encodeURIComponent(userId)}/trips${query.suffix}`,
       )
-      setTrips(result)
-      setSelectedTrip(result[0] ?? null)
+      if (bounds) setAreaTrips(result)
+      else setAllTrips(result)
       setFitKey((current) => current + 1)
     } catch (reason) {
       showError(reason)
@@ -446,7 +463,7 @@ function App() {
             return (
               <button key={id} aria-current={view === id ? 'page' : undefined}
                 onClick={() => {
-                  if (id === 'playback' && selectedUser && !trips && !loading) void loadTrips(selectedUser)
+                  if (id === 'playback' && selectedUser && !allTrips && !loading) void loadTrips(selectedUser)
                   setView(id)
                   setError('')
                   setIsPlaying(false)
@@ -513,21 +530,26 @@ function App() {
 
               {(view === 'trips' || view === 'playback') && (
                 <>
+                  {activeArea && <div className="flex items-center justify-between gap-2">
+                    <p>Trips crossing the shaded area</p>
+                    <button className={secondaryButtonClass} disabled={loading} onClick={() => filterArea()}>Clear area</button>
+                  </div>}
                   <TripDates range={range} disabled={loading} onChange={changeRange} />
                   {dateError && <p role="alert">{dateError}</p>}
                   <div className="flex gap-2">
                     <button className="button primary flex-1" disabled={loading || !selectedUser || !!dateError}
-                      onClick={() => void loadTrips(selectedUser)}>
+                      onClick={() => void loadTrips(selectedUser, range, activeArea)}>
                       {loading && view === 'trips' ? 'Loading trips…' : 'Load trips'}
                     </button>
-                    <button className={secondaryButtonClass} disabled={loading || !(range.from || range.to)}
+                    <button className={secondaryButtonClass} disabled={loading || !(range.from || range.to || activeArea)}
                       onClick={() => {
+                        if (view === 'trips') setArea(undefined)
                         changeRange(emptyRange)
                         void loadTrips(selectedUser, emptyRange)
                       }}>Reset</button>
                   </div>
                   {view === 'playback' && loading && <p role="status">{trips ? 'Loading playback…' : 'Loading trips…'}</p>}
-                  {trips?.length === 0 && <p>{range.from || range.to ? 'No trips departed in this range.' : 'No trips available for this person.'}</p>}
+                  {trips?.length === 0 && <p>{activeArea ? 'No trips matched this area and date range.' : range.from || range.to ? 'No trips departed in this range.' : 'No trips available for this person.'}</p>}
                   <div className="flex flex-col gap-2">
                     {tripDays.map(([day, daily]) => (
                       <section key={day} className="grid gap-2">
@@ -600,7 +622,11 @@ function App() {
             <div className="map-panel">
               <section className="card map" aria-label="Location map">
                 <Suspense fallback={<div className="absolute inset-0 grid place-items-center text-[13px] text-[var(--muted)]">Loading map…</div>}>
-                  <MapView data={mapData} fitKey={fitKey} fitGeometry={view === 'playback' ? playbackTrip?.geojson : view === 'trips' ? selectedTrip?.geojson : undefined} />
+                  <MapView
+                    area={activeArea}
+                    onArea={view === 'trips' ? filterArea : undefined}
+                    areaDisabled={loading || !!dateError}
+                    data={mapData} fitKey={fitKey} fitGeometry={view === 'playback' ? playbackTrip?.geojson : view === 'trips' ? selectedTrip?.geojson : undefined} />
                 </Suspense>
                 {view === 'trips' && !!segments?.length && <MovementLegend />}
               </section>

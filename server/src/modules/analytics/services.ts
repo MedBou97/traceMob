@@ -37,7 +37,8 @@ export async function listUserTrips(
   query: TripRangeQuery = {}
 ): Promise<TripSummary[]> {
   const { rows } = await db.query<TripSummary>(listUserTripsSql, [
-    userId, query.from ?? null, query.to ?? null
+    userId, query.from ?? null, query.to ?? null,
+    query.bbox?.split(",").map(Number) ?? null
   ]);
   return rows;
 }

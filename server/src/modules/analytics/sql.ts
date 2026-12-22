@@ -38,6 +38,11 @@ FROM v_user_trips AS v
 WHERE user_id = $1
   AND ($2::date IS NULL OR (v.trip_day AT TIME ZONE 'Europe/Istanbul')::date >= $2::date)
   AND ($3::date IS NULL OR (v.trip_day AT TIME ZONE 'Europe/Istanbul')::date <= $3::date)
+  -- Test the complete displayed line, including crossings between GPS samples.
+  AND ($4::float8[] IS NULL OR ST_Intersects(
+    ST_Transform(trajectory(v.trajectory_metric), 4326),
+    ST_MakeEnvelope(($4::float8[])[1], ($4::float8[])[2], ($4::float8[])[3], ($4::float8[])[4], 4326)
+  ))
 ORDER BY start_time DESC;
 `;
 

@@ -6,6 +6,7 @@ export interface UserParams {
 }
 
 export interface TripRangeQuery {
+  bbox?: string;
   from?: string;
   to?: string;
 }
@@ -106,7 +107,16 @@ export const UserParamsSchema = Type.Object({
 
 const tripId = Type.Optional(Type.String({ pattern: "^-?[0-9]{1,20}$" }));
 
+export function validBounds(value: string): boolean {
+  const parts = value.split(",");
+  if (parts.length !== 4 || !parts.every(part => /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(part))) return false;
+  const [west, south, east, north] = parts.map(Number);
+  return west >= -180 && west < east && east <= 180 &&
+    south >= -90 && south < north && north <= 90;
+}
+
 export const TripRangeQuerySchema = Type.Object({
+  bbox: Type.Optional(Type.String({ maxLength: 128 })),
   from: Type.Optional(Type.String()),
   to: Type.Optional(Type.String())
 });
