@@ -1,3 +1,5 @@
+import { TripDates } from './TripDates'
+import { emptyRange, tripQuery } from './tripQuery'
 import { api, ApiError } from './api'
 import { Heatmap } from './Heatmap'
 import { trackerName } from './trackerNames'
@@ -117,6 +119,8 @@ function App() {
   const [latest, setLatest] = useState<LatestPosition[]>([])
   const [selectedUser, setSelectedUser] = useState('')
   const [view, setView] = useState<View>('latest')
+  const [range, setRange] = useState(emptyRange)
+  const dateError = tripQuery(range).error
   const [trips, setTrips] = useState<Trip[] | null>(null)
   const [selectedTrip, setSelectedTrip] = useState<Trip | null>(null)
   const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null } | null>(null)
@@ -223,19 +227,37 @@ function App() {
       setSession(null)
       setUsers([])
       setLatest([])
+      setRange(emptyRange)
       selectPerson('')
       setDwells([])
       setSearchedDwells(false)
     }
   }
 
-  async function loadTrips(userId: string) {
-    if (!userId) return
+  function clearTrips() {
+    setTrips(null)
+    setPlaybackTrip(null)
+    setProfile(null)
+    setSelectedTrip(null)
+    setPlayback([])
+    setPlaybackIndex(0)
+    setIsPlaying(false)
+  }
+
+  function changeRange(next: typeof emptyRange) {
+    setRange(next)
+    setError('')
+    clearTrips()
+  }
+
+  async function loadTrips(userId: string, dates = range) {
+    const query = tripQuery(dates)
+    if (!userId || query.error) return
     setLoading(true)
     setError('')
     try {
       const result = await api<Trip[]>(
-        `/users/${encodeURIComponent(userId)}/trips`,
+        `/users/${encodeURIComponent(userId)}/trips${query.suffix}`,
       )
       setTrips(result)
       setSelectedTrip(result[0] ?? null)
@@ -367,14 +389,8 @@ function App() {
     if (id !== selectedUser) {
       setError('')
       setSelectedUser(id)
-      setTrips(null)
-      setPlaybackTrip(null)
+      clearTrips()
       if (id && view === 'playback') void loadTrips(id)
-      setProfile(null)
-      setSelectedTrip(null)
-      setPlayback([])
-      setPlaybackIndex(0)
-      setIsPlaying(false)
       setDwells([])
       setSearchedDwells(false)
     }
@@ -497,13 +513,21 @@ function App() {
 
               {(view === 'trips' || view === 'playback') && (
                 <>
-                  {view === 'trips' || (selectedUser && !trips && !loading) ? (
-                    <button className={primaryButtonClass} disabled={loading || !selectedUser} onClick={() => void loadTrips(selectedUser)}>
-                      {loading ? 'Loading trips…' : 'Load trips'}
+                  <TripDates range={range} disabled={loading} onChange={changeRange} />
+                  {dateError && <p role="alert">{dateError}</p>}
+                  <div className="flex gap-2">
+                    <button className="button primary flex-1" disabled={loading || !selectedUser || !!dateError}
+                      onClick={() => void loadTrips(selectedUser)}>
+                      {loading && view === 'trips' ? 'Loading trips…' : 'Load trips'}
                     </button>
-                  ) : !selectedUser ? <p>Select a person to see their trips.</p> : null}
+                    <button className={secondaryButtonClass} disabled={loading || !(range.from || range.to)}
+                      onClick={() => {
+                        changeRange(emptyRange)
+                        void loadTrips(selectedUser, emptyRange)
+                      }}>Reset</button>
+                  </div>
                   {view === 'playback' && loading && <p role="status">{trips ? 'Loading playback…' : 'Loading trips…'}</p>}
-                  {trips?.length === 0 && <p>No trips available for this person.</p>}
+                  {trips?.length === 0 && <p>{range.from || range.to ? 'No trips departed in this range.' : 'No trips available for this person.'}</p>}
                   <div className="flex flex-col gap-2">
                     {tripDays.map(([day, daily]) => (
                       <section key={day} className="grid gap-2">

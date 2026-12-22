@@ -36,6 +36,8 @@ SELECT
   ST_AsGeoJSON(ST_Transform(trajectory(v.trajectory_metric), 4326))::json AS geojson
 FROM v_user_trips AS v
 WHERE user_id = $1
+  AND ($2::date IS NULL OR (v.trip_day AT TIME ZONE 'Europe/Istanbul')::date >= $2::date)
+  AND ($3::date IS NULL OR (v.trip_day AT TIME ZONE 'Europe/Istanbul')::date <= $3::date)
 ORDER BY start_time DESC;
 `;
 

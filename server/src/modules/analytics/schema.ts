@@ -5,6 +5,11 @@ export interface UserParams {
   userId: string;
 }
 
+export interface TripRangeQuery {
+  from?: string;
+  to?: string;
+}
+
 export interface DateQuery {
   tripId?: string;
   date?: string;
@@ -100,6 +105,11 @@ export const UserParamsSchema = Type.Object({
 });
 
 const tripId = Type.Optional(Type.String({ pattern: "^-?[0-9]{1,20}$" }));
+
+export const TripRangeQuerySchema = Type.Object({
+  from: Type.Optional(Type.String()),
+  to: Type.Optional(Type.String())
+});
 
 export const DateQuerySchema = Type.Object({
   tripId,

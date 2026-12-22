@@ -127,6 +127,8 @@ The `v_user_trips` view uses deduplicated GPS readings. A gap over 15 minutes st
 
 Trips are grouped by Istanbul departure day, including trips that cross midnight. Every trip uses one projected grid. The old daily view remains available. Trip IDs are departure timestamps in microseconds scoped to each tracker, so late readings can change the segmentation. Use the returned `trip_id` as `tripId` for speed profiles and playback. Playback also requires the desired start and end timestamps. Date-only speed profiles include all trips departing that day.
 
+`GET /users/:userId/trips` accepts optional `from` and `to` query parameters in YYYY-MM-DD format. Both bounds include the whole Istanbul departure day. Daily Trips and Playback share the range and display years 2000 through 2099 as dd/mm/yy.
+
 ### Application updates
 
 Pull changes and rebuild/restart the services:

@@ -3,6 +3,8 @@ import {
   AnalyticsArrayResponseSchema,
   CoPresenceQuery,
   CoPresenceQuerySchema,
+  TripRangeQuery,
+  TripRangeQuerySchema,
   DateQuery,
   DateQuerySchema,
   DwellQuery,
@@ -63,22 +65,33 @@ export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
     }
   );
 
-  app.get<{ Params: UserParams }>(
+  app.get<{ Params: UserParams; Querystring: TripRangeQuery }>(
     "/users/:userId/trips",
     {
       schema: {
         params: UserParamsSchema,
+        querystring: TripRangeQuerySchema,
         response: {
           200: AnalyticsArrayResponseSchema,
+          400: ErrorSchema,
           503: ErrorSchema
         }
       }
     },
     async (request, reply) => {
+      const { from, to } = request.query;
+      for (const date of [from, to]) {
+        if (date !== undefined && (date.startsWith("0000") || !isValidDate(date))) {
+          return reply.status(400).send({ error: "Use valid YYYY-MM-DD dates" });
+        }
+      }
+      if (from && to && from > to) {
+        return reply.status(400).send({ error: "from must be on or before to" });
+      }
       if (!app.db) {
         return reply.status(503).send({ error: "Database is unavailable" });
       }
-      return listUserTrips(app.db, request.params.userId);
+      return listUserTrips(app.db, request.params.userId, request.query);
     }
   );
 

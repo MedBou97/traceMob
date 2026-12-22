@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type {
   CoPresence,
+  TripRangeQuery,
   DateQuery,
   DwellPoint,
   LatestPosition,
@@ -32,9 +33,12 @@ export async function listLatestPositions(db: Pool): Promise<LatestPosition[]> {
 
 export async function listUserTrips(
   db: Pool,
-  userId: string
+  userId: string,
+  query: TripRangeQuery = {}
 ): Promise<TripSummary[]> {
-  const { rows } = await db.query<TripSummary>(listUserTripsSql, [userId]);
+  const { rows } = await db.query<TripSummary>(listUserTripsSql, [
+    userId, query.from ?? null, query.to ?? null
+  ]);
   return rows;
 }
 
