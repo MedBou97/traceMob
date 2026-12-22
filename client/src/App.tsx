@@ -129,8 +129,11 @@ function App() {
   const [chosenTrip, setSelectedTrip] = useState<Trip | null>(null)
   const dailyTrips = area ? areaTrips : allTrips
   const selectedTrip = chosenTrip && dailyTrips?.includes(chosenTrip) ? chosenTrip : dailyTrips?.[0] ?? null
-  const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null } | null>(null)
+  const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null, match?: 'loading' | 'gps' | 'ready' | 'failed' } | null>(null)
   const segments = profile?.trip === selectedTrip ? profile.segments : undefined
+  const walkingCount = segments?.filter(s => s.transport_mode === 'walking').length ?? 0
+  const matchedCount = segments?.filter(s => s.matched_path).length ?? 0
+  const showPaths = profile?.match === 'ready'
   const [playback, setPlayback] = useState<PlaybackPoint[]>([])
   const [playbackIndex, setPlaybackIndex] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
@@ -205,6 +208,27 @@ function App() {
     })
     return () => controller.abort()
   }, [view, session, selectedUser, selectedTrip])
+
+  async function toggleWalking() {
+    if (!profile || profile.trip !== selectedTrip || !profile.segments) return
+    if (matchedCount) {
+      setProfile({ ...profile, match: showPaths ? 'gps' : 'ready' })
+      return
+    }
+    const pending = { ...profile, match: 'loading' as const }
+    setProfile(pending)
+    try {
+      const result = await api<Segment[]>(
+        `/users/${encodeURIComponent(selectedUser)}/speed-profile?tripId=${selectedTrip.trip_id}&matchWalking=true`,
+      )
+      setProfile(current => current !== pending ? current : {
+        ...pending, segments: result.length ? result : pending.segments,
+        match: result.some(s => s.matched_path) ? 'ready' : 'failed',
+      })
+    } catch {
+      setProfile(current => current === pending ? { ...pending, match: 'failed' } : current)
+    }
+  }
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -371,6 +395,10 @@ function App() {
         return { type: 'FeatureCollection', features: [feature(selectedTrip.geojson, { color: '#94a3b8' })] }
       }
       const features = segments.map(segment => {
+        if (showPaths && segment.matched_path) {
+          const details = segmentDetails(segment)
+          return feature(segment.matched_path, { ...details, details: 'Valhalla walking path · GPS estimates\n' + details.details })
+        }
         const [start, end] = segment.geojson.coordinates
         // A zero-length line has no clickable area.
         const geometry: Geometry = start[0] === end[0] && start[1] === end[1]
@@ -400,7 +428,7 @@ function App() {
       }
     }
     return emptyMapData
-  }, [currentPlayback, dwells, latest, playbackTrip, segments, selectedTrip, selectedUser, view])
+  }, [currentPlayback, dwells, latest, playbackTrip, segments, selectedTrip, selectedUser, showPaths, view])
 
   function selectPerson(id: string) {
     if (id !== selectedUser) {
@@ -548,6 +576,19 @@ function App() {
                         void loadTrips(selectedUser, emptyRange)
                       }}>Reset</button>
                   </div>
+                  {view === 'trips' && walkingCount > 0 && (
+                    <div className="grid gap-1.5">
+                      <button className={secondaryButtonClass} disabled={loading || profile?.match === 'loading'}
+                        onClick={() => void toggleWalking()}>
+                        {profile?.match === 'loading' ? 'Matching walking paths…' : showPaths ? 'Show GPS route' : 'Match walking paths'}
+                      </button>
+                      <p role="status">
+                        {showPaths ? `Valhalla matched ${matchedCount} of ${walkingCount} walking segments. Distances and speeds use GPS.`
+                          : profile?.match === 'failed' ? 'No reliable match. Showing the GPS route.'
+                          : 'Uses the public Valhalla server for walking coordinates only.'}
+                      </p>
+                    </div>
+                  )}
                   {view === 'playback' && loading && <p role="status">{trips ? 'Loading playback…' : 'Loading trips…'}</p>}
                   {trips?.length === 0 && <p>{activeArea ? 'No trips matched this area and date range.' : range.from || range.to ? 'No trips departed in this range.' : 'No trips available for this person.'}</p>}
                   <div className="flex flex-col gap-2">

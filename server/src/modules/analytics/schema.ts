@@ -12,6 +12,7 @@ export interface TripRangeQuery {
 }
 
 export interface DateQuery {
+  matchWalking?: boolean;
   tripId?: string;
   date?: string;
 }
@@ -67,6 +68,7 @@ export interface TripSummary extends QueryResultRow {
 }
 
 export interface SpeedSegment extends QueryResultRow {
+  matched_path?: { type: "LineString"; coordinates: number[][] };
   trip_id: string;
   speed_kmh: number;
   distance_meters: number;
@@ -122,6 +124,7 @@ export const TripRangeQuerySchema = Type.Object({
 });
 
 export const DateQuerySchema = Type.Object({
+  matchWalking: Type.Optional(Type.Boolean()),
   tripId,
   date: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))
 });

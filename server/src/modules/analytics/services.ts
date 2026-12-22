@@ -1,3 +1,4 @@
+import { matchWalking } from "./walking.js";
 import type { Pool } from "pg";
 import type {
   CoPresence,
@@ -53,7 +54,7 @@ export async function getSpeedProfile(
     query.date ?? null,
     query.tripId ?? null
   ]);
-  return rows;
+  return query.matchWalking && query.tripId ? matchWalking(rows) : rows;
 }
 
 export async function getLatestOverlap(db: Pool) {
