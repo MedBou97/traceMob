@@ -173,3 +173,9 @@ export const isValidIsoTimestamp = (timestamp: string): boolean => {
     Number.isFinite(Date.parse(timestamp))
   );
 };
+export const AnalysisSchema = Type.Object({
+  users: Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { minItems: 1, uniqueItems: true }),
+  start: Type.Optional(Type.String({ maxLength: 40 })),
+  end: Type.Optional(Type.String({ maxLength: 40 })),
+  bbox: Type.Optional(Type.String({ maxLength: 128 }))
+});

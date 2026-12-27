@@ -1,3 +1,5 @@
+import type { Static } from "@sinclair/typebox";
+import type { AnalysisSchema } from "./schema.js";
 import type { Pool } from "pg";
 import type {
   CoPresence,
@@ -19,6 +21,7 @@ import {
   listUsersSql,
   playbackSql,
   tripRouteSql,
+  trajectoryAnalysisSql,
   speedProfileSql
 } from "./sql.js";
 
@@ -107,6 +110,13 @@ export async function getDwellPoints(
     userId,
     eps,
     minMinutes
+  ]);
+  return rows;
+}
+export async function analyzeTrips(db: Pool, filters: Static<typeof AnalysisSchema>) {
+  const { users, start, end, bbox } = filters;
+  const { rows } = await db.query(trajectoryAnalysisSql, [
+    users, start ?? null, end ?? null, bbox?.split(",").map(Number) ?? null
   ]);
   return rows;
 }

@@ -1,3 +1,4 @@
+import { TrajectoryAnalysis } from './TrajectoryAnalysis'
 import { RouteLegend, RouteStatus, type TripRoute } from './TripRoute'
 import { routeFeatures } from './routeFeatures'
 import { TripDates } from './TripDates'
@@ -7,7 +8,7 @@ import { Heatmap } from './Heatmap'
 import { trackerName } from './trackerNames'
 import { MovementLegend, MovementSummary } from './Movement'
 import { segmentDetails, type Segment } from './transport'
-import { ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Flame, MapPinCheck, LogOut } from 'lucide-react'
+import { Layers, ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Flame, MapPinCheck, LogOut } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { Feature, FeatureCollection, Geometry } from 'geojson'
 
@@ -62,7 +63,7 @@ type Session = {
   username: string
 }
 
-type View = 'latest' | 'trips' | 'playback' | 'heat' | 'dwell'
+type View = 'analysis' | 'latest' | 'trips' | 'playback' | 'heat' | 'dwell'
 type Properties = Record<string, string | number | null>
 type MapFeature = Feature<Geometry, Properties>
 type MapData = FeatureCollection<Geometry, Properties>
@@ -103,6 +104,7 @@ const resultCardClass = 'result'
 const views = {
   latest: { title: 'Latest positions', icon: LocateFixed, description: 'See the last recorded location for each person.' },
   trips: { title: 'Daily trips', icon: Route, description: 'Trips split at stops lasting at least 25 minutes or GPS gaps over 15 minutes. Times are in Istanbul.' },
+  analysis: { title: 'Trajectory Analysis', icon: Layers, description: 'Compare trips by person, time and region. Only the parts inside the filters are shown.' },
   playback: { title: 'Playback', icon: CirclePlay, description: 'Select a trip to replay its route. Times are in Istanbul.' },
   heat: { title: 'Heatmap', icon: Flame, description: 'Larger circles show more visits. The darker circle shows the selected stop.' },
   dwell: { title: 'Dwell points', icon: MapPinCheck, description: 'Explore places where someone may have stopped.' },
@@ -507,11 +509,13 @@ function App() {
         <main className="content">
           <div className="page-heading">
             <div><h1>{views[view].title}</h1><p>{views[view].description}</p></div>
-            <button className={secondaryButtonClass} onClick={() => setFitKey(key => key + 1)} disabled={view !== 'heat' && !mapData.features.length}>
+            <button className={secondaryButtonClass} onClick={() => setFitKey(key => key + 1)} disabled={view !== 'analysis' && view !== 'heat' && !mapData.features.length}>
               <LocateFixed size={16} />Fit map
             </button>
           </div>
-          {view === 'heat' ? (
+          {view === 'analysis' ? (
+            <TrajectoryAnalysis users={users} fitKey={fitKey} error={error} onError={showError} />
+          ) : view === 'heat' ? (
             <Heatmap users={users} person={selectedUser} selectPerson={selectPerson}
               fitKey={fitKey} error={error} onError={showError} />
           ) : (

@@ -1,6 +1,7 @@
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
 import {
   AnalyticsArrayResponseSchema,
+  AnalysisSchema,
   CoPresenceQuery,
   CoPresenceQuerySchema,
   TripRangeQuery,
@@ -21,6 +22,7 @@ import {
 } from "./schema.js";
 import {
   getCoPresence,
+  analyzeTrips,
   getLatestOverlap,
   getDwellPoints,
   getPlayback,
@@ -32,6 +34,24 @@ import {
 } from "./services.js";
 
 export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
+  app.post("/trajectory-analysis", { schema: { body: AnalysisSchema } }, async (request, reply) => {
+    const { start, end, bbox } = request.body;
+    for (const value of [start, end]) {
+      if (value !== undefined && (!isValidIsoTimestamp(value) || value.startsWith("0000"))) {
+        return reply.status(400).send({ error: "Use valid timestamps with a time zone." });
+      }
+    }
+    if (start && end && Date.parse(start) > Date.parse(end)) {
+      return reply.status(400).send({ error: "Start must precede end." });
+    }
+    if (bbox !== undefined && (!validBounds(bbox) ||
+        bbox.split(",").some((v, i) => i % 2 === 1 && Math.abs(Number(v)) > 85.051129))) {
+      return reply.status(400).send({ error: "Invalid map rectangle." });
+    }
+    if (!app.db) return reply.status(503).send({ error: "Database is unavailable" });
+    return analyzeTrips(app.db, request.body);
+  });
+
   app.get(
     "/users",
     {

@@ -1,14 +1,15 @@
 import { CalendarDays } from 'lucide-react'
 import { isoDate, type emptyRange } from './tripQuery'
 
-export function TripDates({ range, disabled, onChange }: {
+export function TripDates({ range, disabled, onChange, legend = 'Departure dates (Istanbul)' }: {
+  legend?: string
   range: typeof emptyRange
   disabled: boolean
   onChange: (range: typeof emptyRange) => void
 }) {
   return (
     <fieldset disabled={disabled} className="grid min-w-0 grid-cols-2 gap-2">
-      <legend className="mb-1 text-xs">Departure dates (Istanbul)</legend>
+      <legend className="mb-1 text-xs">{legend}</legend>
       {(['from', 'to'] as const).map(key => {
         const label = key === 'from' ? 'From' : 'To'
         const update = (value: string) => onChange({ ...range, [key]: value })

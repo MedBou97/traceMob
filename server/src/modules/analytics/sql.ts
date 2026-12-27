@@ -339,3 +339,29 @@ SELECT COALESCE(reason, CASE WHEN path.geom IS NULL THEN 'disconnected' ELSE 'ok
     FROM unnest(sample_points,sample_times) AS samples(pt,ts)) AS samples
 FROM checked CROSS JOIN path;
 `;
+
+// Restrict each temporal trip before extracting geometry. The drawn rectangle
+// uses MapLibre's Web Mercator grid. Keep each re-entry as a separate sequence.
+export const trajectoryAnalysisSql = `
+WITH windowed AS (
+  SELECT user_id, trip_id,
+    atTime(trajectory_metric, format('[%s,%s]',
+      coalesce($2::timestamptz,start_time), coalesce($3::timestamptz,end_time)
+    )::tstzspan) AS segment
+  FROM v_user_trips
+  WHERE user_id = ANY($1::text[])
+    AND ($2::timestamptz IS NULL OR end_time >= $2)
+    AND ($3::timestamptz IS NULL OR start_time <= $3)
+), clipped AS MATERIALIZED (
+  SELECT user_id, trip_id,
+    CASE WHEN $4::float8[] IS NULL THEN segment
+      ELSE atGeometry(transform(segment,3857),
+        ST_Transform(ST_MakeEnvelope(($4)[1],($4)[2],($4)[3],($4)[4],4326),3857))
+    END AS fragment
+  FROM windowed
+)
+SELECT user_id, trip_id, startTimestamp(part) AS start_time, endTimestamp(part) AS end_time,
+  ST_AsGeoJSON(ST_Transform(trajectory(part),4326))::json AS geojson
+FROM clipped CROSS JOIN LATERAL unnest(sequences(fragment)) AS pieces(part)
+ORDER BY user_id, start_time, trip_id;
+`;
