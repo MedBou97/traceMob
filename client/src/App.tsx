@@ -1,3 +1,6 @@
+import { TrajectoryAnalysis } from './TrajectoryAnalysis'
+import { RouteLegend, RouteStatus, type TripRoute } from './TripRoute'
+import { routeFeatures } from './routeFeatures'
 import { TripDates } from './TripDates'
 import { emptyRange, tripQuery, type TripBounds } from './tripQuery'
 import { api, ApiError } from './api'
@@ -5,7 +8,7 @@ import { Heatmap } from './Heatmap'
 import { trackerName } from './trackerNames'
 import { MovementLegend, MovementSummary } from './Movement'
 import { segmentDetails, type Segment } from './transport'
-import { ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Flame, MapPinCheck, LogOut } from 'lucide-react'
+import { Layers, ChevronRight, Compass, LocateFixed, MapPin, Route, CirclePlay, Flame, MapPinCheck, LogOut } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { Feature, FeatureCollection, Geometry } from 'geojson'
 
@@ -60,7 +63,7 @@ type Session = {
   username: string
 }
 
-type View = 'latest' | 'trips' | 'playback' | 'heat' | 'dwell'
+type View = 'analysis' | 'latest' | 'trips' | 'playback' | 'heat' | 'dwell'
 type Properties = Record<string, string | number | null>
 type MapFeature = Feature<Geometry, Properties>
 type MapData = FeatureCollection<Geometry, Properties>
@@ -101,6 +104,7 @@ const resultCardClass = 'result'
 const views = {
   latest: { title: 'Latest positions', icon: LocateFixed, description: 'See the last recorded location for each person.' },
   trips: { title: 'Daily trips', icon: Route, description: 'Trips split at stops lasting at least 25 minutes or GPS gaps over 15 minutes. Times are in Istanbul.' },
+  analysis: { title: 'Trajectory Analysis', icon: Layers, description: 'Compare trips by person, time and region. Only the parts inside the filters are shown.' },
   playback: { title: 'Playback', icon: CirclePlay, description: 'Select a trip to replay its route. Times are in Istanbul.' },
   heat: { title: 'Heatmap', icon: Flame, description: 'Larger circles show more visits. The darker circle shows the selected stop.' },
   dwell: { title: 'Dwell points', icon: MapPinCheck, description: 'Explore places where someone may have stopped.' },
@@ -129,11 +133,12 @@ function App() {
   const [chosenTrip, setSelectedTrip] = useState<Trip | null>(null)
   const dailyTrips = area ? areaTrips : allTrips
   const selectedTrip = chosenTrip && dailyTrips?.includes(chosenTrip) ? chosenTrip : dailyTrips?.[0] ?? null
-  const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null, match?: 'loading' | 'gps' | 'ready' | 'failed' } | null>(null)
+  const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null } | null>(null)
   const segments = profile?.trip === selectedTrip ? profile.segments : undefined
-  const walkingCount = segments?.filter(s => s.transport_mode === 'walking').length ?? 0
-  const matchedCount = segments?.filter(s => s.matched_path).length ?? 0
-  const showPaths = profile?.match === 'ready'
+  const [comparison, setComparison] = useState(true)
+  const [routing, setRouting] = useState<{ trip: Trip, result: TripRoute | null } | null>(null)
+  const route = routing?.trip === selectedTrip ? routing?.result : undefined
+  const displayedRoute = view === 'trips' && comparison ? route : null
   const [playback, setPlayback] = useState<PlaybackPoint[]>([])
   const [playbackIndex, setPlaybackIndex] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
@@ -209,26 +214,20 @@ function App() {
     return () => controller.abort()
   }, [view, session, selectedUser, selectedTrip])
 
-  async function toggleWalking() {
-    if (!profile || profile.trip !== selectedTrip || !profile.segments) return
-    if (matchedCount) {
-      setProfile({ ...profile, match: showPaths ? 'gps' : 'ready' })
-      return
-    }
-    const pending = { ...profile, match: 'loading' as const }
-    setProfile(pending)
-    try {
-      const result = await api<Segment[]>(
-        `/users/${encodeURIComponent(selectedUser)}/speed-profile?tripId=${selectedTrip.trip_id}&matchWalking=true`,
-      )
-      setProfile(current => current !== pending ? current : {
-        ...pending, segments: result.length ? result : pending.segments,
-        match: result.some(s => s.matched_path) ? 'ready' : 'failed',
-      })
-    } catch {
-      setProfile(current => current === pending ? { ...pending, match: 'failed' } : current)
-    }
-  }
+  useEffect(() => {
+    if (view !== 'trips' || !comparison || !session || !selectedUser || !selectedTrip || route !== undefined) return
+    const controller = new AbortController()
+    api<TripRoute>(`/users/${encodeURIComponent(selectedUser)}/trips/${selectedTrip.trip_id}/route`, {
+      signal: controller.signal,
+    }).then(result => {
+      if (!controller.signal.aborted) setRouting({ trip: selectedTrip, result })
+    }).catch((reason: unknown) => {
+      if (controller.signal.aborted) return
+      setRouting({ trip: selectedTrip, result: null })
+      if (reason instanceof ApiError && reason.status === 401) showError(reason)
+    })
+    return () => controller.abort()
+  }, [view, comparison, session, selectedUser, selectedTrip, route])
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -270,6 +269,7 @@ function App() {
     setAreaTrips(null)
     setPlaybackTrip(null)
     setProfile(null)
+    setRouting(null)
     setSelectedTrip(null)
     setPlayback([])
     setPlaybackIndex(0)
@@ -391,14 +391,11 @@ function App() {
       }
     }
     if (view === 'trips' && selectedTrip) {
+      if (displayedRoute) return { type: 'FeatureCollection', features: routeFeatures(displayedRoute) }
       if (!segments?.length) {
         return { type: 'FeatureCollection', features: [feature(selectedTrip.geojson, { color: '#94a3b8' })] }
       }
       const features = segments.map(segment => {
-        if (showPaths && segment.matched_path) {
-          const details = segmentDetails(segment)
-          return feature(segment.matched_path, { ...details, details: 'Valhalla walking path · GPS estimates\n' + details.details })
-        }
         const [start, end] = segment.geojson.coordinates
         // A zero-length line has no clickable area.
         const geometry: Geometry = start[0] === end[0] && start[1] === end[1]
@@ -428,7 +425,7 @@ function App() {
       }
     }
     return emptyMapData
-  }, [currentPlayback, dwells, latest, playbackTrip, segments, selectedTrip, selectedUser, showPaths, view])
+  }, [currentPlayback, dwells, latest, playbackTrip, segments, selectedTrip, selectedUser, displayedRoute, view])
 
   function selectPerson(id: string) {
     if (id !== selectedUser) {
@@ -512,11 +509,13 @@ function App() {
         <main className="content">
           <div className="page-heading">
             <div><h1>{views[view].title}</h1><p>{views[view].description}</p></div>
-            <button className={secondaryButtonClass} onClick={() => setFitKey(key => key + 1)} disabled={view !== 'heat' && !mapData.features.length}>
+            <button className={secondaryButtonClass} onClick={() => setFitKey(key => key + 1)} disabled={view !== 'analysis' && view !== 'heat' && !mapData.features.length}>
               <LocateFixed size={16} />Fit map
             </button>
           </div>
-          {view === 'heat' ? (
+          {view === 'analysis' ? (
+            <TrajectoryAnalysis users={users} fitKey={fitKey} error={error} onError={showError} />
+          ) : view === 'heat' ? (
             <Heatmap users={users} person={selectedUser} selectPerson={selectPerson}
               fitKey={fitKey} error={error} onError={showError} />
           ) : (
@@ -576,17 +575,16 @@ function App() {
                         void loadTrips(selectedUser, emptyRange)
                       }}>Reset</button>
                   </div>
-                  {view === 'trips' && walkingCount > 0 && (
-                    <div className="grid gap-1.5">
-                      <button className={secondaryButtonClass} disabled={loading || profile?.match === 'loading'}
-                        onClick={() => void toggleWalking()}>
-                        {profile?.match === 'loading' ? 'Matching walking paths…' : showPaths ? 'Show GPS route' : 'Match walking paths'}
-                      </button>
-                      <p role="status">
-                        {showPaths ? `Valhalla matched ${matchedCount} of ${walkingCount} walking segments. Distances and speeds use GPS.`
-                          : profile?.match === 'failed' ? 'No reliable match. Showing the GPS route.'
-                          : 'Uses the public Valhalla server for walking coordinates only.'}
-                      </p>
+                  {view === 'trips' && selectedTrip && (
+                    <div className="grid gap-2">
+                      <div className="flex gap-1" role="group" aria-label="Trip display">
+                        {['Route + GPS', 'Movement'].map((label, i) => (
+                          <button key={label} className={comparison === (i === 0) ? primaryButtonClass : secondaryButtonClass}
+                            aria-pressed={comparison === (i === 0)}
+                            onClick={() => { setComparison(i === 0); setFitKey(key => key + 1) }}>{label}</button>
+                        ))}
+                      </div>
+                      {comparison && <RouteStatus result={route} />}
                     </div>
                   )}
                   {view === 'playback' && loading && <p role="status">{trips ? 'Loading playback…' : 'Loading trips…'}</p>}
@@ -667,9 +665,11 @@ function App() {
                     area={activeArea}
                     onArea={view === 'trips' ? filterArea : undefined}
                     areaDisabled={loading || !!dateError}
-                    data={mapData} fitKey={fitKey} fitGeometry={view === 'playback' ? playbackTrip?.geojson : view === 'trips' ? selectedTrip?.geojson : undefined} />
+                    data={mapData}
+                    fitKey={displayedRoute ? `route-${fitKey}` : fitKey}
+                    fitGeometry={displayedRoute ? undefined : view === 'playback' ? playbackTrip?.geojson : view === 'trips' ? selectedTrip?.geojson : undefined} />
                 </Suspense>
-                {view === 'trips' && !!segments?.length && <MovementLegend />}
+                {displayedRoute ? <RouteLegend result={displayedRoute} /> : view === 'trips' && !!segments?.length && <MovementLegend />}
               </section>
               {view === 'playback' && currentPlayback && (
                 <section className="card timeline" aria-label="Trip playback">

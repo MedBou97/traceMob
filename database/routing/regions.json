@@ -1,0 +1,6 @@
+{
+  "extracts": [
+    {"output":"marmara.osm.pbf","bbox":[28.55,40.60,30.25,41.30]},
+    {"output":"konya.osm.pbf","bbox":[32.30,37.70,32.70,38.20]}
+  ]
+}

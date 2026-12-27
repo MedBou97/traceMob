@@ -24,7 +24,7 @@ services:
       - "80"
 
   db:
-    image: mobilitydb/mobilitydb:latest
+    build: ./database
     container_name: tracemob-db
     restart: unless-stopped
     environment:
@@ -39,6 +39,7 @@ services:
       - ./database/init.sql:/docker-entrypoint-initdb.d/10-tracemob.sql:ro
       - ./database/migrations/001_metric.sql:/docker-entrypoint-initdb.d/20-metric.sql:ro
       - ./database/migrations/002_trips.sql:/docker-entrypoint-initdb.d/30-trips.sql:ro
+      - ./database/migrations/003_routing.sql:/docker-entrypoint-initdb.d/40-routing.sql:ro
     healthcheck:
       test:
         - CMD-SHELL

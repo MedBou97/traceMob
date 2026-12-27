@@ -1,12 +1,14 @@
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
 import {
   AnalyticsArrayResponseSchema,
+  AnalysisSchema,
   CoPresenceQuery,
   CoPresenceQuerySchema,
   TripRangeQuery,
   TripRangeQuerySchema,
   DateQuery,
   DateQuerySchema,
+  RouteParamsSchema,
   DwellQuery,
   DwellQuerySchema,
   ErrorSchema,
@@ -20,16 +22,36 @@ import {
 } from "./schema.js";
 import {
   getCoPresence,
+  analyzeTrips,
   getLatestOverlap,
   getDwellPoints,
   getPlayback,
   getSpeedProfile,
+  getTripRoute,
   listLatestPositions,
   listUserTrips,
   listUsers
 } from "./services.js";
 
 export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
+  app.post("/trajectory-analysis", { schema: { body: AnalysisSchema } }, async (request, reply) => {
+    const { start, end, bbox } = request.body;
+    for (const value of [start, end]) {
+      if (value !== undefined && (!isValidIsoTimestamp(value) || value.startsWith("0000"))) {
+        return reply.status(400).send({ error: "Use valid timestamps with a time zone." });
+      }
+    }
+    if (start && end && Date.parse(start) > Date.parse(end)) {
+      return reply.status(400).send({ error: "Start must precede end." });
+    }
+    if (bbox !== undefined && (!validBounds(bbox) ||
+        bbox.split(",").some((v, i) => i % 2 === 1 && Math.abs(Number(v)) > 85.051129))) {
+      return reply.status(400).send({ error: "Invalid map rectangle." });
+    }
+    if (!app.db) return reply.status(503).send({ error: "Database is unavailable" });
+    return analyzeTrips(app.db, request.body);
+  });
+
   app.get(
     "/users",
     {
@@ -96,6 +118,18 @@ export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
         return reply.status(503).send({ error: "Database is unavailable" });
       }
       return listUserTrips(app.db, request.params.userId, request.query);
+    }
+  );
+
+  app.get(
+    "/users/:userId/trips/:tripId/route",
+    { schema: { params: RouteParamsSchema } },
+    async (request, reply) => {
+      if (!app.db) return reply.status(503).send({ error: "Database is unavailable" });
+      const { userId, tripId } = request.params;
+      const result = await getTripRoute(app.db, userId, tripId);
+      if (!result) return reply.status(404).send({ error: "Trip not found" });
+      return result;
     }
   );
 

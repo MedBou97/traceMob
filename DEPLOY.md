@@ -103,7 +103,7 @@ A successful request returns HTTP 200 with an empty JSON array once the broker a
 
 ### Metric coordinates
 
-Compose runs `database/init.sql` and then the metric and trip migrations in order on new volumes. For an existing database, back up first and run the migration before starting the updated API and client. Adding the stored column rewrites the table and briefly blocks reads and writes. Schedule this during quiet traffic.
+Compose runs `database/init.sql` and then the metric, trip and routing migrations in order on new volumes. For an existing database, back up first and run the migration before starting the updated API and client. Adding the stored column rewrites the table and briefly blocks reads and writes. Schedule this during quiet traffic.
 
 ```sh
 docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
@@ -128,6 +128,31 @@ The `v_user_trips` view uses deduplicated GPS readings. A gap over 15 minutes st
 Trips are grouped by Istanbul departure day, including trips that cross midnight. Every trip uses one projected grid. The old daily view remains available. Trip IDs are departure timestamps in microseconds scoped to each tracker, so late readings can change the segmentation. Use the returned `trip_id` as `tripId` for speed profiles and playback. Playback also requires the desired start and end timestamps. Date-only speed profiles include all trips departing that day.
 
 `GET /users/:userId/trips` accepts optional `from` and `to` query parameters in YYYY-MM-DD format. Both bounds include the whole Istanbul departure day. Daily Trips and Playback share the range and display years 2000 through 2099 as dd/mm/yy.
+
+### Pedestrian routing
+
+The database image adds pgRouting and Osmium to the PostgreSQL 18 MobilityDB base. Check the existing PostgreSQL major version and back up the volume before switching images. Keep the named volume. For an existing PostgreSQL 18 installation that has migrations 001 and 002, run the following from the project root before updating the API.
+
+```sh
+docker compose up -d --build --wait db
+docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -1 -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < database/migrations/003_routing.sql
+```
+
+Both fresh and existing installations need a network import. Download the [Geofabrik Turkey extract](https://download.geofabrik.de/europe/turkey.html) or use a local OSM PBF covering both regions. Allow several GB of temporary space. The import runs offline after download and transactionally replaces only the two routing tables. Repeat to refresh streets or after changing the non-overlapping boxes in `database/routing/regions.json`.
+
+```sh
+curl -fL https://download.geofabrik.de/europe/turkey-latest.osm.pbf -o /tmp/turkey.osm.pbf
+docker compose cp /tmp/turkey.osm.pbf db:/tmp/turkey.osm.pbf
+docker compose exec -T db mkdir -p /tmp/trace-import
+docker compose cp database/routing/. db:/tmp/trace-import/
+docker compose exec -T db bash /tmp/trace-import/import.sh /tmp/turkey.osm.pbf
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pgr_version(), count(*) FROM walk_edges"'
+```
+
+OpenStreetMap data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL. The study graph includes the Istanbul–Kocaeli corridor and Konya city. It uses OSM node IDs and bidirectional pedestrian links with projected length as cost. The import applies basic highway and access filters. Barrier nodes, conditional restrictions and directional foot restrictions are not modelled. Use for visual comparison only.
+
+The query snaps both endpoints to nodes within 150 m, then runs Dijkstra within the endpoints’ bounding box expanded by 35% of their separation or 1.5 km, whichever is greater. For resource control it skips separations over 30 km. A route outside that search window may exist. If the graph is empty, endpoints are too far away, both snap to one node, or there is no path, the UI displays the samples and reason.
 
 ### Application updates
 

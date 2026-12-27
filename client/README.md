@@ -23,8 +23,18 @@ In Daily Trips, select a person, optionally set departure dates, then pan and zo
 
 The trips endpoint accepts an optional `bbox=west,south,east,north` in WGS84 degrees alongside `from` and `to`. A trip qualifies if any part of its recorded route touches or crosses the rectangle, even between GPS readings. The response includes the entire trip. Rectangles spanning the antimeridian are unsupported.
 
-### Walking paths in Daily Trips
+### Daily Trips route comparison
 
-Select a trip with walking segments and click **Match walking paths**. **Show GPS route** restores the recorded lines. The speed profile accepts `matchWalking=true` with a `tripId` and returns an optional `matched_path` on individual walking segments. Playback, trip segmentation, area search and movement statistics still use recorded data.
+**Route + GPS** shows the local pgRouting pedestrian path in blue, original timestamped fixes in orange, the first fix in green and the last in red. Select a point for its Istanbul time. The line starts and ends on nearby network nodes. Intermediate observations are for visual validation and do not constrain the path. The path is an estimate even when a trip contains vehicle segments.
 
-The backend sends walking coordinates to the [public Valhalla demo](https://valhalla.github.io/valhalla/start/introduction/) without names, tracker IDs or timestamps. It groups continuous walks into batches of up to 50 fixes, spaces requests and caches up to 128 responses in memory. Matching has an eight-second budget, so longer trips can be partially matched. Unmatched sections keep their GPS geometry. A matched path estimates where someone walked. GPS readings alone cannot confirm the exact path.
+**Movement** restores the speed-coloured GPS segments. Trip statistics, area filters and Playback continue to use recorded movement.
+
+The authenticated endpoint `GET /users/:userId/trips/:tripId/route` returns `status`, `route` (GeoJSON LineString or null), `distance_meters` and ordered `samples`. See [deployment](../DEPLOY.md#pedestrian-routing) to install the extension and load OpenStreetMap data.
+
+### Trajectory Analysis
+
+Choose people and optionally enter dates (dd/mm/yy) and times. Times use Istanbul local time, from the beginning of the first minute through the end of the last minute. A blank date leaves that end open. Pan and zoom, select **Draw region**, then drag between opposite corners. Select **Show trajectories**. Clear the region and search again to compare with the full time interval.
+
+The authenticated `POST /api/trajectory-analysis` accepts JSON with a nonempty `users` array, optional `start` and `end` ISO timestamps with a time zone and optional `bbox` in west,south,east,north order (comma-separated WGS84 degrees). It returns a row per continuous section with person, trip ID, start, end and GeoJSON. Each person has a consistent colour within the comparison. Select a section for its timestamps.
+
+The query in `server/src/modules/analytics/sql.ts` uses MobilityDB `atTime` on each recorded trip, followed by `atGeometry` in the map's projected grid. It returns separate sequences for re-entry, including interpolated crossings. Street route estimates are excluded. Daily Trips keeps its original whole-trip search behaviour.

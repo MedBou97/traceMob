@@ -1,7 +1,7 @@
 import type { TripBounds } from './tripQuery'
 import { Scan } from 'lucide-react'
 import { trackerName } from './trackerNames'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   LngLatBounds,
   Marker,
@@ -21,6 +21,7 @@ type MapViewProps = {
   area?: TripBounds
   onArea?: (bounds: TripBounds) => void
   areaDisabled?: boolean
+  onDraw?: (bounds: TripBounds) => void
   data: MapFeature
   fitKey: number | string
   fitGeometry?: Geometry
@@ -89,10 +90,13 @@ function areaData(area?: TripBounds): MapFeature {
   }] }
 }
 
-export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled }: MapViewProps) {
+export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled, onDraw }: MapViewProps) {
+  const [drawing, setDrawing] = useState(false)
+  const origin = useRef<[number, number] | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const popupRef = useRef<Popup | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
+  const drawable = useRef(!!onDraw)
   const areaRef = useRef(area)
   const latestDataRef = useRef(data)
   const fitGeometryRef = useRef(fitGeometry)
@@ -106,7 +110,12 @@ export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled 
       style: mapStyle,
       center: [28.9784, 41.0082],
       zoom: 11,
+      ...(drawable.current ? { dragRotate: false, pitchWithRotate: false, maxPitch: 0, renderWorldCopies: false } : {}),
     })
+    if (drawable.current) {
+      map.touchZoomRotate.disableRotation()
+      map.keyboard.disableRotation()
+    }
     mapRef.current = map
     map.addControl(new NavigationControl(), 'top-right')
     map.on('load', () => {
@@ -140,11 +149,11 @@ export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled 
         source: 'trace-data',
         filter: ['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'kind'], 'heat']],
         paint: {
-          'circle-radius': 7,
+          'circle-radius': ['case', ['==', ['get', 'kind'], 'sample'], 4.5, 7],
           'circle-color': [
             'match',
             ['get', 'kind'],
-            'segment',
+            ['segment', 'sample', 'start', 'end', 'analysis'],
             ['get', 'color'],
             'current',
             '#c55437',
@@ -237,6 +246,36 @@ export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled 
     if (map?.getSource('trace-data')) fitData(map, latestDataRef.current, fitGeometryRef.current)
   }, [fitKey])
 
+  function draw(event: React.PointerEvent<HTMLDivElement>, finish: boolean) {
+    const map = mapRef.current
+    const start = origin.current
+    if (!map || !start || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left))
+    const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top))
+    if (finish) origin.current = null
+    const source = map.getSource<GeoJSONSource>('trip-area')
+    if (Math.abs(x-start[0]) < 5 || Math.abs(y-start[1]) < 5) {
+      source?.setData(areaData(area))
+      return
+    }
+    const a = map.unproject(start)
+    const b = map.unproject([x,y])
+    const bounds: TripBounds = [Math.min(a.lng,b.lng), Math.min(a.lat,b.lat),
+      Math.max(a.lng,b.lng), Math.max(a.lat,b.lat)]
+    source?.setData(areaData(bounds))
+    if (finish) {
+      setDrawing(false)
+      onDraw?.(bounds)
+    }
+  }
+
+  function cancelDraw() {
+    origin.current = null
+    setDrawing(false)
+    mapRef.current?.getSource<GeoJSONSource>('trip-area')?.setData(areaData(area))
+  }
+
   function searchView() {
     const bounds = mapRef.current?.getBounds()
     if (!bounds || !onArea) return
@@ -247,6 +286,19 @@ export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled 
 
   return <>
     <div className="h-full w-full" ref={containerRef} aria-label="Location map" />
+    {drawing && <div className="absolute inset-0 touch-none cursor-crosshair" aria-label="Draw rectangle"
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0) return
+        event.currentTarget.setPointerCapture(event.pointerId)
+        origin.current = [event.nativeEvent.offsetX, event.nativeEvent.offsetY]
+      }}
+      onPointerMove={event => draw(event, false)}
+      onPointerUp={event => draw(event, true)}
+      onPointerCancel={cancelDraw} />}
+    {onDraw && <button className="button secondary absolute top-3 left-3 shadow-md"
+      disabled={areaDisabled} onClick={() => drawing ? cancelDraw() : setDrawing(true)}>
+      <Scan size={16} />{drawing ? 'Drag a rectangle · Cancel' : area ? 'Redraw region' : 'Draw region'}
+    </button>}
     {onArea && <button className="button secondary absolute top-3 left-3 shadow-md"
       disabled={areaDisabled} onClick={searchView} title="Find trips that enter or cross the visible map">
       <Scan size={16} />Search this area

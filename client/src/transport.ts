@@ -12,7 +12,6 @@ export type Segment = {
   distance_meters: number
   segment_start: string
   segment_end: string
-  matched_path?: LineString
   geojson: LineString
 }
 

@@ -292,3 +292,76 @@ SELECT
 FROM dwells
 ORDER BY arrived_at DESC;
 `;
+
+// Compare a pedestrian shortest path with actual samples, never interpolated fixes.
+// Only the two endpoints influence routing. Align graph and samples to UTM 35N.
+export const tripRouteSql = `
+WITH trip AS MATERIALIZED (
+  SELECT sample_points, sample_times,
+    ST_Transform(sample_points[1],32635) AS first_fix,
+    ST_Transform(sample_points[cardinality(sample_points)],32635) AS last_fix
+  FROM v_user_trips WHERE user_id=$1 AND trip_id=$2
+), snapped AS MATERIALIZED (
+  SELECT trip.*,
+    (SELECT id FROM walk_nodes WHERE ST_DWithin(geom,first_fix,150)
+     ORDER BY geom <-> first_fix,id LIMIT 1) AS src,
+    (SELECT id FROM walk_nodes WHERE ST_DWithin(geom,last_fix,150)
+     ORDER BY geom <-> last_fix,id LIMIT 1) AS dst,
+    ST_Distance(first_fix,last_fix) AS separation
+  FROM trip
+), checked AS MATERIALIZED (
+  SELECT *, CASE
+    WHEN NOT EXISTS (SELECT FROM walk_edges) THEN 'no_network'
+    WHEN src IS NULL OR dst IS NULL THEN 'outside_network'
+    WHEN src=dst THEN 'same_node'
+    WHEN separation>30000 THEN 'too_far'
+  END AS reason
+  FROM snapped
+), eligible AS MATERIALIZED (
+  SELECT src,dst,ST_Expand(ST_Envelope(ST_Collect(first_fix,last_fix)),
+    greatest(1500, separation * 0.35)) AS bounds
+  FROM checked WHERE reason IS NULL
+), path AS (
+  SELECT ST_MakeLine(CASE WHEN e.source=r.node THEN e.geom ELSE ST_Reverse(e.geom) END
+    ORDER BY r.path_seq) AS geom
+  FROM eligible
+  CROSS JOIN LATERAL pgr_dijkstra(
+    format('SELECT id,source,target,cost FROM walk_edges WHERE geom && %L::geometry',
+      bounds::text), src, dst, false
+  ) r
+  JOIN walk_edges e ON e.id=r.edge
+)
+SELECT COALESCE(reason, CASE WHEN path.geom IS NULL THEN 'disconnected' ELSE 'ok' END) AS status,
+  ST_AsGeoJSON(ST_Transform(path.geom,4326))::json AS route,
+  round(ST_Length(path.geom))::int AS distance_meters,
+  (SELECT json_agg(json_build_object('timestamp',ts,
+      'coordinates',(ST_AsGeoJSON(ST_Transform(pt,4326))::json)->'coordinates') ORDER BY ts)
+    FROM unnest(sample_points,sample_times) AS samples(pt,ts)) AS samples
+FROM checked CROSS JOIN path;
+`;
+
+// Restrict each temporal trip before extracting geometry. The drawn rectangle
+// uses MapLibre's Web Mercator grid. Keep each re-entry as a separate sequence.
+export const trajectoryAnalysisSql = `
+WITH windowed AS (
+  SELECT user_id, trip_id,
+    atTime(trajectory_metric, format('[%s,%s]',
+      coalesce($2::timestamptz,start_time), coalesce($3::timestamptz,end_time)
+    )::tstzspan) AS segment
+  FROM v_user_trips
+  WHERE user_id = ANY($1::text[])
+    AND ($2::timestamptz IS NULL OR end_time >= $2)
+    AND ($3::timestamptz IS NULL OR start_time <= $3)
+), clipped AS MATERIALIZED (
+  SELECT user_id, trip_id,
+    CASE WHEN $4::float8[] IS NULL THEN segment
+      ELSE atGeometry(transform(segment,3857),
+        ST_Transform(ST_MakeEnvelope(($4)[1],($4)[2],($4)[3],($4)[4],4326),3857))
+    END AS fragment
+  FROM windowed
+)
+SELECT user_id, trip_id, startTimestamp(part) AS start_time, endTimestamp(part) AS end_time,
+  ST_AsGeoJSON(ST_Transform(trajectory(part),4326))::json AS geojson
+FROM clipped CROSS JOIN LATERAL unnest(sequences(fragment)) AS pieces(part)
+ORDER BY user_id, start_time, trip_id;
+`;

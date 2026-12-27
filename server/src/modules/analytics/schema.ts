@@ -12,7 +12,6 @@ export interface TripRangeQuery {
 }
 
 export interface DateQuery {
-  matchWalking?: boolean;
   tripId?: string;
   date?: string;
 }
@@ -68,7 +67,6 @@ export interface TripSummary extends QueryResultRow {
 }
 
 export interface SpeedSegment extends QueryResultRow {
-  matched_path?: { type: "LineString"; coordinates: number[][] };
   trip_id: string;
   speed_kmh: number;
   distance_meters: number;
@@ -107,7 +105,12 @@ export const UserParamsSchema = Type.Object({
   userId: Type.String({ minLength: 1, maxLength: 256 })
 });
 
-const tripId = Type.Optional(Type.String({ pattern: "^-?[0-9]{1,20}$" }));
+const requiredTripId = Type.String({ pattern: "^-?[0-9]{1,20}$" });
+const tripId = Type.Optional(requiredTripId);
+export const RouteParamsSchema = Type.Object({
+  ...UserParamsSchema.properties,
+  tripId: requiredTripId
+});
 
 export function validBounds(value: string): boolean {
   const parts = value.split(",");
@@ -124,7 +127,6 @@ export const TripRangeQuerySchema = Type.Object({
 });
 
 export const DateQuerySchema = Type.Object({
-  matchWalking: Type.Optional(Type.Boolean()),
   tripId,
   date: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))
 });
@@ -171,3 +173,9 @@ export const isValidIsoTimestamp = (timestamp: string): boolean => {
     Number.isFinite(Date.parse(timestamp))
   );
 };
+export const AnalysisSchema = Type.Object({
+  users: Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { minItems: 1, uniqueItems: true }),
+  start: Type.Optional(Type.String({ maxLength: 40 })),
+  end: Type.Optional(Type.String({ maxLength: 40 })),
+  bbox: Type.Optional(Type.String({ maxLength: 128 }))
+});
