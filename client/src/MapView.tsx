@@ -140,11 +140,11 @@ export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled 
         source: 'trace-data',
         filter: ['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'kind'], 'heat']],
         paint: {
-          'circle-radius': 7,
+          'circle-radius': ['case', ['==', ['get', 'kind'], 'sample'], 4.5, 7],
           'circle-color': [
             'match',
             ['get', 'kind'],
-            'segment',
+            ['segment', 'sample', 'start', 'end'],
             ['get', 'color'],
             'current',
             '#c55437',

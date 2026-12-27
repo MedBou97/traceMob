@@ -3,7 +3,7 @@ import test from 'node:test'
 import { groupPlaces, occupied, visitTimes } from '../src/heat.ts'
 
 function stop(lon, start, end) {
-  return { user: 'A', point: { type: 'Point', coordinates: [lon, 41] }, start, end }
+  return { user: 'A', easting: 650000 + (lon - 29) * 84000, northing: 4540000, point: { type: 'Point', coordinates: [lon, 41] }, start, end }
 }
 
 test('nearby visits share a circle without chaining distant places together', () => {

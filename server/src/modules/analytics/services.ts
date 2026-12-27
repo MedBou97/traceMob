@@ -1,4 +1,3 @@
-import { matchWalking } from "./walking.js";
 import type { Pool } from "pg";
 import type {
   CoPresence,
@@ -19,6 +18,7 @@ import {
   listUserTripsSql,
   listUsersSql,
   playbackSql,
+  tripRouteSql,
   speedProfileSql
 } from "./sql.js";
 
@@ -54,7 +54,12 @@ export async function getSpeedProfile(
     query.date ?? null,
     query.tripId ?? null
   ]);
-  return query.matchWalking && query.tripId ? matchWalking(rows) : rows;
+  return rows;
+}
+
+export async function getTripRoute(db: Pool, userId: string, tripId: string) {
+  const { rows } = await db.query(tripRouteSql, [userId, tripId]);
+  return rows[0];
 }
 
 export async function getLatestOverlap(db: Pool) {

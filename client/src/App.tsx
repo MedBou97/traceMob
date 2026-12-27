@@ -1,3 +1,5 @@
+import { RouteLegend, RouteStatus, type TripRoute } from './TripRoute'
+import { routeFeatures } from './routeFeatures'
 import { TripDates } from './TripDates'
 import { emptyRange, tripQuery, type TripBounds } from './tripQuery'
 import { api, ApiError } from './api'
@@ -129,11 +131,12 @@ function App() {
   const [chosenTrip, setSelectedTrip] = useState<Trip | null>(null)
   const dailyTrips = area ? areaTrips : allTrips
   const selectedTrip = chosenTrip && dailyTrips?.includes(chosenTrip) ? chosenTrip : dailyTrips?.[0] ?? null
-  const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null, match?: 'loading' | 'gps' | 'ready' | 'failed' } | null>(null)
+  const [profile, setProfile] = useState<{ trip: Trip, segments: Segment[] | null } | null>(null)
   const segments = profile?.trip === selectedTrip ? profile.segments : undefined
-  const walkingCount = segments?.filter(s => s.transport_mode === 'walking').length ?? 0
-  const matchedCount = segments?.filter(s => s.matched_path).length ?? 0
-  const showPaths = profile?.match === 'ready'
+  const [comparison, setComparison] = useState(true)
+  const [routing, setRouting] = useState<{ trip: Trip, result: TripRoute | null } | null>(null)
+  const route = routing?.trip === selectedTrip ? routing?.result : undefined
+  const displayedRoute = view === 'trips' && comparison ? route : null
   const [playback, setPlayback] = useState<PlaybackPoint[]>([])
   const [playbackIndex, setPlaybackIndex] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
@@ -209,26 +212,20 @@ function App() {
     return () => controller.abort()
   }, [view, session, selectedUser, selectedTrip])
 
-  async function toggleWalking() {
-    if (!profile || profile.trip !== selectedTrip || !profile.segments) return
-    if (matchedCount) {
-      setProfile({ ...profile, match: showPaths ? 'gps' : 'ready' })
-      return
-    }
-    const pending = { ...profile, match: 'loading' as const }
-    setProfile(pending)
-    try {
-      const result = await api<Segment[]>(
-        `/users/${encodeURIComponent(selectedUser)}/speed-profile?tripId=${selectedTrip.trip_id}&matchWalking=true`,
-      )
-      setProfile(current => current !== pending ? current : {
-        ...pending, segments: result.length ? result : pending.segments,
-        match: result.some(s => s.matched_path) ? 'ready' : 'failed',
-      })
-    } catch {
-      setProfile(current => current === pending ? { ...pending, match: 'failed' } : current)
-    }
-  }
+  useEffect(() => {
+    if (view !== 'trips' || !comparison || !session || !selectedUser || !selectedTrip || route !== undefined) return
+    const controller = new AbortController()
+    api<TripRoute>(`/users/${encodeURIComponent(selectedUser)}/trips/${selectedTrip.trip_id}/route`, {
+      signal: controller.signal,
+    }).then(result => {
+      if (!controller.signal.aborted) setRouting({ trip: selectedTrip, result })
+    }).catch((reason: unknown) => {
+      if (controller.signal.aborted) return
+      setRouting({ trip: selectedTrip, result: null })
+      if (reason instanceof ApiError && reason.status === 401) showError(reason)
+    })
+    return () => controller.abort()
+  }, [view, comparison, session, selectedUser, selectedTrip, route])
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -270,6 +267,7 @@ function App() {
     setAreaTrips(null)
     setPlaybackTrip(null)
     setProfile(null)
+    setRouting(null)
     setSelectedTrip(null)
     setPlayback([])
     setPlaybackIndex(0)
@@ -391,14 +389,11 @@ function App() {
       }
     }
     if (view === 'trips' && selectedTrip) {
+      if (displayedRoute) return { type: 'FeatureCollection', features: routeFeatures(displayedRoute) }
       if (!segments?.length) {
         return { type: 'FeatureCollection', features: [feature(selectedTrip.geojson, { color: '#94a3b8' })] }
       }
       const features = segments.map(segment => {
-        if (showPaths && segment.matched_path) {
-          const details = segmentDetails(segment)
-          return feature(segment.matched_path, { ...details, details: 'Valhalla walking path · GPS estimates\n' + details.details })
-        }
         const [start, end] = segment.geojson.coordinates
         // A zero-length line has no clickable area.
         const geometry: Geometry = start[0] === end[0] && start[1] === end[1]
@@ -428,7 +423,7 @@ function App() {
       }
     }
     return emptyMapData
-  }, [currentPlayback, dwells, latest, playbackTrip, segments, selectedTrip, selectedUser, showPaths, view])
+  }, [currentPlayback, dwells, latest, playbackTrip, segments, selectedTrip, selectedUser, displayedRoute, view])
 
   function selectPerson(id: string) {
     if (id !== selectedUser) {
@@ -576,17 +571,16 @@ function App() {
                         void loadTrips(selectedUser, emptyRange)
                       }}>Reset</button>
                   </div>
-                  {view === 'trips' && walkingCount > 0 && (
-                    <div className="grid gap-1.5">
-                      <button className={secondaryButtonClass} disabled={loading || profile?.match === 'loading'}
-                        onClick={() => void toggleWalking()}>
-                        {profile?.match === 'loading' ? 'Matching walking paths…' : showPaths ? 'Show GPS route' : 'Match walking paths'}
-                      </button>
-                      <p role="status">
-                        {showPaths ? `Valhalla matched ${matchedCount} of ${walkingCount} walking segments. Distances and speeds use GPS.`
-                          : profile?.match === 'failed' ? 'No reliable match. Showing the GPS route.'
-                          : 'Uses the public Valhalla server for walking coordinates only.'}
-                      </p>
+                  {view === 'trips' && selectedTrip && (
+                    <div className="grid gap-2">
+                      <div className="flex gap-1" role="group" aria-label="Trip display">
+                        {['Route + GPS', 'Movement'].map((label, i) => (
+                          <button key={label} className={comparison === (i === 0) ? primaryButtonClass : secondaryButtonClass}
+                            aria-pressed={comparison === (i === 0)}
+                            onClick={() => { setComparison(i === 0); setFitKey(key => key + 1) }}>{label}</button>
+                        ))}
+                      </div>
+                      {comparison && <RouteStatus result={route} />}
                     </div>
                   )}
                   {view === 'playback' && loading && <p role="status">{trips ? 'Loading playback…' : 'Loading trips…'}</p>}
@@ -667,9 +661,11 @@ function App() {
                     area={activeArea}
                     onArea={view === 'trips' ? filterArea : undefined}
                     areaDisabled={loading || !!dateError}
-                    data={mapData} fitKey={fitKey} fitGeometry={view === 'playback' ? playbackTrip?.geojson : view === 'trips' ? selectedTrip?.geojson : undefined} />
+                    data={mapData}
+                    fitKey={displayedRoute ? `route-${fitKey}` : fitKey}
+                    fitGeometry={displayedRoute ? undefined : view === 'playback' ? playbackTrip?.geojson : view === 'trips' ? selectedTrip?.geojson : undefined} />
                 </Suspense>
-                {view === 'trips' && !!segments?.length && <MovementLegend />}
+                {displayedRoute ? <RouteLegend result={displayedRoute} /> : view === 'trips' && !!segments?.length && <MovementLegend />}
               </section>
               {view === 'playback' && currentPlayback && (
                 <section className="card timeline" aria-label="Trip playback">

@@ -7,6 +7,7 @@ import {
   TripRangeQuerySchema,
   DateQuery,
   DateQuerySchema,
+  RouteParamsSchema,
   DwellQuery,
   DwellQuerySchema,
   ErrorSchema,
@@ -24,6 +25,7 @@ import {
   getDwellPoints,
   getPlayback,
   getSpeedProfile,
+  getTripRoute,
   listLatestPositions,
   listUserTrips,
   listUsers
@@ -96,6 +98,18 @@ export const analyticsRoutes: FastifyPluginAsyncTypebox = async (app) => {
         return reply.status(503).send({ error: "Database is unavailable" });
       }
       return listUserTrips(app.db, request.params.userId, request.query);
+    }
+  );
+
+  app.get(
+    "/users/:userId/trips/:tripId/route",
+    { schema: { params: RouteParamsSchema } },
+    async (request, reply) => {
+      if (!app.db) return reply.status(503).send({ error: "Database is unavailable" });
+      const { userId, tripId } = request.params;
+      const result = await getTripRoute(app.db, userId, tripId);
+      if (!result) return reply.status(404).send({ error: "Trip not found" });
+      return result;
     }
   );
 

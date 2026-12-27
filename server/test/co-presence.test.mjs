@@ -7,7 +7,7 @@ import { coPresenceSql, latestOverlapSql } from '../dist/modules/analytics/sql.j
 const fixture = `WITH raw_locations AS (
   SELECT user_id, accuracy, row_number() OVER () AS id,
     timestamptz '2026-01-01 12:00 UTC' + delta * interval '1 minute' AS recorded_at,
-    ST_SetSRID(ST_MakePoint(lon, 0), 4326) AS geom
+    ST_SetSRID(ST_MakePoint(500000 + lon * 100000, 4500000), 32635) AS geom_metric
   FROM (VALUES
     ('A', -2, -0.001, 5), ('A', 2, 0.001, 5),
     ('B', 0, 0.0001, 5), ('B', 0, 1, 50),
@@ -27,7 +27,7 @@ test('co-presence pairs each tracker once per partner and excludes stale samples
   assert.deepEqual(rows.map(r => [r.user_a, r.user_b]).sort(), [
     ['A', 'B'], ['A', 'C'], ['B', 'C'], ['D', null]
   ])
-  assert.equal(rows.find(r => r.user_a === 'A').pos_a.coordinates[0], 0)
+  assert.equal(rows.find(r => r.user_a === 'A').pos_a.coordinates[0], 27)
   const overlap = await run(latestOverlapSql)
   assert.equal(overlap.rows[0].timestamp.toISOString(), '2026-01-01T12:06:00.000Z')
 })
