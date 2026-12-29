@@ -129,7 +129,7 @@ Trips are grouped by Istanbul departure day, including trips that cross midnight
 
 `GET /users/:userId/trips` accepts optional `from` and `to` query parameters in YYYY-MM-DD format. Both bounds include the whole Istanbul departure day. Daily Trips and Playback share the range and display years 2000 through 2099 as dd/mm/yy.
 
-### Pedestrian routing
+### Pedestrian and vehicle routing
 
 The database image adds pgRouting and Osmium to the PostgreSQL 18 MobilityDB base. Check the existing PostgreSQL major version and back up the volume before switching images. Keep the named volume. For an existing PostgreSQL 18 installation that has migrations 001 and 002, run the following from the project root before updating the API.
 
@@ -137,22 +137,31 @@ The database image adds pgRouting and Osmium to the PostgreSQL 18 MobilityDB bas
 docker compose up -d --build --wait db
 docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -1 -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   < database/migrations/003_routing.sql
+docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -1 -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  < database/migrations/004_vehicle.sql
 ```
 
-Both fresh and existing installations need a network import. Download the [Geofabrik Turkey extract](https://download.geofabrik.de/europe/turkey.html) or use a local OSM PBF covering both regions. Allow several GB of temporary space. The import runs offline after download and transactionally replaces only the two routing tables. Repeat to refresh streets or after changing the non-overlapping boxes in `database/routing/regions.json`.
+If pedestrian routing is already installed, apply only migration 004 and run only the `drive` import below. An older pedestrian routing dump contains no vehicle data. Keep a copy of the PBF outside the container across rebuilds.
+
+Both fresh and existing installations need a network import. Download the [Geofabrik Turkey extract](https://download.geofabrik.de/europe/turkey.html) or use a local OSM PBF covering both regions. Allow several GB of temporary space. The import runs offline after download and transactionally replaces only the nodes and edges for the selected mode. Repeat to refresh streets or after changing the non-overlapping boxes in `database/routing/regions.json`.
 
 ```sh
 curl -fL https://download.geofabrik.de/europe/turkey-latest.osm.pbf -o /tmp/turkey.osm.pbf
 docker compose cp /tmp/turkey.osm.pbf db:/tmp/turkey.osm.pbf
 docker compose exec -T db mkdir -p /tmp/trace-import
 docker compose cp database/routing/. db:/tmp/trace-import/
-docker compose exec -T db bash /tmp/trace-import/import.sh /tmp/turkey.osm.pbf
-docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pgr_version(), count(*) FROM walk_edges"'
+docker compose exec -T db bash /tmp/trace-import/import.sh /tmp/turkey.osm.pbf walk
+docker compose exec -T db bash /tmp/trace-import/import.sh /tmp/turkey.osm.pbf drive
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT pgr_version(), (SELECT count(*) FROM walk_edges) AS pedestrian, (SELECT count(*) FROM drive_edges) AS vehicle"'
 ```
 
-OpenStreetMap data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL. The study graph includes the Istanbul–Kocaeli corridor and Konya city. It uses OSM node IDs and bidirectional pedestrian links with projected length as cost. The import applies basic highway and access filters. Barrier nodes, conditional restrictions and directional foot restrictions are not modelled. Use for visual comparison only.
+OpenStreetMap data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL. The graphs cover the Istanbul–Kocaeli corridor and Konya city. Edges connect consecutive OSM nodes. Costs are projected lengths in metres (EPSG:32635). Walking links are bidirectional. Vehicle links respect basic access exclusions, explicit one-way directions, and implicit one-way motorways and roundabouts. Turn restrictions, conditional access, barrier nodes and rail networks are outside this model. These routes are estimates for visual comparison.
 
-The query snaps both endpoints to nodes within 150 m, then runs Dijkstra within the endpoints’ bounding box expanded by 35% of their separation or 1.5 km, whichever is greater. For resource control it skips separations over 30 km. A route outside that search window may exist. If the graph is empty, endpoints are too far away, both snap to one node, or there is no path, the UI displays the samples and reason.
+GPS-guided routing uses `pgr_withPointsVia` (tested on pgRouting 4.1). Each pair of consecutive samples at least 8 m apart is considered independently.
+
+- At 1 to below 6 km/h the query snaps to pedestrian edges within 50 m. The search box extends by half the separation or 250 m, whichever is greater.
+- At 6 km/h and above it considers vehicle roads within 100 m. A 30 m scoring penalty discourages snapping to the opposite carriageway when its direction differs from the observed heading by over 120 degrees. The search box extends by 75% of the separation, limited to 500–2,000 m, to allow one-way detours.
+- Stationary legs retain GPS geometry. Missing or coincident snaps, short movements, disconnected networks and paths outside 1 m to three times the recorded displacement plus 50 m use the original GPS line. The client draws unmatched walking and vehicle legs as dashed lines.
 
 ### Application updates
 
