@@ -25,11 +25,11 @@ The trips endpoint accepts an optional `bbox=west,south,east,north` in WGS84 deg
 
 ### Daily Trips route comparison
 
-**Route + GPS** follows consecutive walking fixes using pgRouting (blue). Purple shows walking legs without a reliable path, red shows vehicle segments and grey shows stationary segments. Select an orange GPS fix for its Istanbul time. The green and red markers identify the first and last fixes. The path is an estimate and the GPS points remain unchanged.
+**Route + GPS** uses pgRouting between consecutive GPS samples. Blue follows pedestrian links and red follows vehicle roads. Travel at 6 km/h or faster gets a road estimate, even when the traveller may have taken a train or metro. Dashed purple (walking) and brown (vehicle) lines connect unmatched samples. Grey indicates stationary segments. Green and red markers identify the first and last fixes. Select either marker for its Istanbul time. The original observations remain unchanged.
 
 **Movement** restores the speed-coloured GPS segments. Trip statistics, area filters and Playback continue to use recorded movement.
 
-The authenticated endpoint `GET /users/:userId/trips/:tripId/route` returns ordered `samples` and one entry per consecutive pair in `legs` with `kind`, `distance_meters` and GeoJSON `geometry`. See [deployment](../DEPLOY.md#pedestrian-routing) to install the extension and load OpenStreetMap data.
+The authenticated endpoint `GET /users/:userId/trips/:tripId/route` returns ordered `samples` and one entry per consecutive pair in `legs` with `kind`, `distance_meters` and GeoJSON `geometry`. See [deployment](../DEPLOY.md#pedestrian-and-vehicle-routing) to install the extension and load OpenStreetMap data.
 
 ### Trajectory Analysis
 

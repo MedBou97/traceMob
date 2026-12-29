@@ -133,10 +133,17 @@ export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled,
         data: latestDataRef.current,
       })
       map.addLayer({
+        id: 'trace-gaps',
+        type: 'line',
+        source: 'trace-data',
+        filter: ['in', 'kind', 'unmatched', 'unmatched_vehicle'],
+        paint: { 'line-color': ['get', 'color'], 'line-width': 3, 'line-dasharray': [2, 2] },
+      })
+      map.addLayer({
         id: 'trace-lines',
         type: 'line',
         source: 'trace-data',
-        filter: ['==', ['geometry-type'], 'LineString'],
+        filter: ['all', ['==', '$type', 'LineString'], ['!in', 'kind', 'unmatched', 'unmatched_vehicle']],
         paint: {
           'line-color': ['coalesce', ['get', 'color'], '#126854'],
           'line-width': 4,
@@ -149,11 +156,11 @@ export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled,
         source: 'trace-data',
         filter: ['all', ['==', ['geometry-type'], 'Point'], ['!=', ['get', 'kind'], 'heat']],
         paint: {
-          'circle-radius': ['case', ['==', ['get', 'kind'], 'sample'], 4.5, 7],
+          'circle-radius': 7,
           'circle-color': [
             'match',
             ['get', 'kind'],
-            ['segment', 'sample', 'start', 'end', 'analysis'],
+            ['segment', 'start', 'end', 'analysis'],
             ['get', 'color'],
             'current',
             '#c55437',
@@ -168,7 +175,7 @@ export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled,
       map.on('click', (event) => {
         const { x, y } = event.point
         const hits = map.queryRenderedFeatures([[x - 4, y - 4], [x + 4, y + 4]], {
-          layers: ['trace-points', 'trace-lines'],
+          layers: ['trace-points', 'trace-lines', 'trace-gaps'],
         })
         const properties = hits[0]?.properties
         if (!properties || (!properties.details && hits[0].layer.id === 'trace-lines')) return
@@ -188,10 +195,10 @@ export function MapView({ data, fitKey, fitGeometry, area, onArea, areaDisabled,
         popupRef.current?.remove()
         popupRef.current = new Popup().setLngLat(event.lngLat).setDOMContent(content).addTo(map)
       })
-      map.on('mousemove', 'trace-lines', event => {
+      map.on('mousemove', ['trace-lines', 'trace-gaps'], event => {
         if (event.features?.[0]?.properties.details) map.getCanvas().style.cursor = 'pointer'
       })
-      map.on('mouseleave', 'trace-lines', () => {
+      map.on('mouseleave', ['trace-lines', 'trace-gaps'], () => {
         map.getCanvas().style.cursor = ''
       })
       map.on('mouseenter', 'trace-points', () => {

@@ -40,6 +40,7 @@ services:
       - ./database/migrations/001_metric.sql:/docker-entrypoint-initdb.d/20-metric.sql:ro
       - ./database/migrations/002_trips.sql:/docker-entrypoint-initdb.d/30-trips.sql:ro
       - ./database/migrations/003_routing.sql:/docker-entrypoint-initdb.d/40-routing.sql:ro
+      - ./database/migrations/004_vehicle.sql:/docker-entrypoint-initdb.d/50-vehicle.sql:ro
     healthcheck:
       test:
         - CMD-SHELL

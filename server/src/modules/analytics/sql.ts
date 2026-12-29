@@ -306,44 +306,66 @@ WITH fixes AS MATERIALIZED (
     round((ST_Distance(a.point,b.point) * 3.6 /
       extract(epoch FROM b.ts-a.ts))::numeric,2) AS kmh
   FROM fixes a JOIN fixes b ON b.i=a.i+1
+), moving AS MATERIALIZED (
+  SELECT *, kmh >= 6 AS driving FROM legs WHERE kmh >= 1 AND metres >= 8
+), waypoints AS (
+  -- A change of mode needs a separate snap to each network.
+  SELECT i, driving FROM moving UNION SELECT i+1, driving FROM moving
 ), snaps AS MATERIALIZED (
-  SELECT f.i, e.id, e.fraction, ST_LineInterpolatePoint(e.geom,e.fraction) AS location,
+  SELECT f.i, w.driving, e.id, e.fraction, ST_LineInterpolatePoint(e.geom,e.fraction) AS location,
     CASE WHEN e.fraction=0 THEN e.source WHEN e.fraction=1 THEN e.target
          ELSE -f.i END AS vid
-  FROM fixes f
+  FROM waypoints w JOIN fixes f USING(i)
+  LEFT JOIN moving prev ON w.driving AND prev.driving AND prev.i=w.i-1
+  LEFT JOIN moving next ON w.driving AND next.driving AND next.i=w.i
   CROSS JOIN LATERAL (
     SELECT id,source,target,geom,ST_LineLocatePoint(geom,f.gps) AS fraction
-    FROM walk_edges
-    WHERE ST_DWithin(geom,f.gps,50)
-    ORDER BY geom <-> f.gps, id LIMIT 1
+    FROM (
+      SELECT id,source,target,geom,false AS oneway FROM walk_edges
+      WHERE NOT w.driving AND ST_DWithin(geom,f.gps,50)
+      UNION ALL
+      SELECT id,source,target,geom,reverse_cost<0 FROM drive_edges
+      WHERE w.driving AND ST_DWithin(geom,f.gps,100)
+    ) nearby
+    -- On divided roads prefer the carriageway facing the observed direction.
+    -- A nearby opposite lane can otherwise force a long detour or a dead end.
+    ORDER BY (geom <-> f.gps) + CASE WHEN oneway AND
+      cos(ST_Azimuth(ST_StartPoint(geom),ST_EndPoint(geom)) -
+          ST_Azimuth(coalesce(prev.a,f.gps),coalesce(next.b,f.gps))) < -0.5
+      THEN 30 ELSE 0 END, id LIMIT 1
   ) e
-  WHERE EXISTS (SELECT FROM legs l WHERE f.i IN (l.i,l.i+1)
-    AND l.kmh >= 1 AND l.kmh < 6 AND l.metres >= 8)
 ), candidates AS MATERIALIZED (
-  SELECT l.i, s.vid AS src, t.vid AS dst, s.location AS p, t.location AS q,
-    ST_Expand(ST_Envelope(ST_Collect(l.a,l.b)), greatest(250,l.metres*0.5)) AS bounds,
+  SELECT l.i, l.driving, s.vid AS src, t.vid AS dst, s.location AS p, t.location AS q,
+    ST_Expand(ST_Envelope(ST_Collect(l.a,l.b)),
+      CASE WHEN l.driving THEN greatest(500,least(2000,l.metres*0.75))
+           ELSE greatest(250,l.metres*0.5) END) AS bounds,
     -- pgRouting assigns negative vertex IDs to interior points on an edge.
     format('SELECT pid,edge_id,fraction FROM (VALUES
       (%s::bigint,%s::bigint,%L::float8),(%s::bigint,%s::bigint,%L::float8)
       ) AS pts(pid,edge_id,fraction) WHERE fraction>0 AND fraction<1',
       s.i,s.id,s.fraction,t.i,t.id,t.fraction) AS points_sql
-  FROM legs l JOIN snaps s ON s.i=l.i JOIN snaps t ON t.i=l.i+1
-  WHERE l.kmh >= 1 AND l.kmh < 6 AND l.metres >= 8
-    AND NOT ST_Equals(s.location,t.location)
+  FROM moving l
+  JOIN snaps s ON s.i=l.i AND s.driving=l.driving
+  JOIN snaps t ON t.i=l.i+1 AND t.driving=l.driving
+  WHERE NOT ST_Equals(s.location,t.location)
 ), paths AS (
   -- Each imported edge joins two consecutive OSM nodes. Include the exact
   -- projected waypoint at either end rather than drawing the entire edge.
   SELECT c.i, ST_MakeLine(CASE WHEN r.node=c.src THEN c.p
-    WHEN r.node=c.dst THEN c.q ELSE n.geom END ORDER BY r.seq) AS geom
+    WHEN r.node=c.dst THEN c.q ELSE coalesce(d.geom,w.geom) END ORDER BY r.seq) AS geom
   FROM candidates c
   CROSS JOIN LATERAL pgr_withPointsVia(
-    format('SELECT id,source,target,cost FROM walk_edges WHERE geom && %L::geometry',
-      c.bounds::text), c.points_sql, ARRAY[c.src,c.dst], 'b', false, true, true, true
+    format(CASE WHEN c.driving
+      THEN 'SELECT id,source,target,cost,reverse_cost FROM drive_edges WHERE geom && %L::geometry'
+      ELSE 'SELECT id,source,target,cost FROM walk_edges WHERE geom && %L::geometry'
+      END, c.bounds::text), c.points_sql, ARRAY[c.src,c.dst], 'b', c.driving, true, true, true
   ) r
-  LEFT JOIN walk_nodes n ON n.id=r.node
+  LEFT JOIN drive_nodes d ON c.driving AND d.id=r.node
+  LEFT JOIN walk_nodes w ON NOT c.driving AND w.id=r.node
   GROUP BY c.i
 ), resolved AS (
   SELECT l.i, CASE WHEN l.kmh < 1 THEN 'stationary'
+    WHEN l.kmh >= 6 AND p.geom IS NULL THEN 'unmatched_vehicle'
     WHEN l.kmh >= 6 THEN 'vehicular'
     WHEN p.geom IS NOT NULL THEN 'walking' ELSE 'unmatched' END AS kind,
     coalesce(p.geom,ST_MakeLine(l.a,l.b)) AS geom
