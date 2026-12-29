@@ -293,51 +293,70 @@ FROM dwells
 ORDER BY arrived_at DESC;
 `;
 
-// Compare a pedestrian shortest path with actual samples, never interpolated fixes.
-// Only the two endpoints influence routing. Align graph and samples to UTM 35N.
+// Every consecutive pair is a separate leg. Never bridge a missing snap,
+// a change of mode or a disconnected path by rerouting the whole trip.
 export const tripRouteSql = `
-WITH trip AS MATERIALIZED (
-  SELECT sample_points, sample_times,
-    ST_Transform(sample_points[1],32635) AS first_fix,
-    ST_Transform(sample_points[cardinality(sample_points)],32635) AS last_fix
-  FROM v_user_trips WHERE user_id=$1 AND trip_id=$2
-), snapped AS MATERIALIZED (
-  SELECT trip.*,
-    (SELECT id FROM walk_nodes WHERE ST_DWithin(geom,first_fix,150)
-     ORDER BY geom <-> first_fix,id LIMIT 1) AS src,
-    (SELECT id FROM walk_nodes WHERE ST_DWithin(geom,last_fix,150)
-     ORDER BY geom <-> last_fix,id LIMIT 1) AS dst,
-    ST_Distance(first_fix,last_fix) AS separation
-  FROM trip
-), checked AS MATERIALIZED (
-  SELECT *, CASE
-    WHEN NOT EXISTS (SELECT FROM walk_edges) THEN 'no_network'
-    WHEN src IS NULL OR dst IS NULL THEN 'outside_network'
-    WHEN src=dst THEN 'same_node'
-    WHEN separation>30000 THEN 'too_far'
-  END AS reason
-  FROM snapped
-), eligible AS MATERIALIZED (
-  SELECT src,dst,ST_Expand(ST_Envelope(ST_Collect(first_fix,last_fix)),
-    greatest(1500, separation * 0.35)) AS bounds
-  FROM checked WHERE reason IS NULL
-), path AS (
-  SELECT ST_MakeLine(CASE WHEN e.source=r.node THEN e.geom ELSE ST_Reverse(e.geom) END
-    ORDER BY r.path_seq) AS geom
-  FROM eligible
-  CROSS JOIN LATERAL pgr_dijkstra(
+WITH fixes AS MATERIALIZED (
+  SELECT i, point, ts, ST_Transform(point,32635) AS gps
+  FROM v_user_trips
+  CROSS JOIN LATERAL unnest(sample_points,sample_times) WITH ORDINALITY AS f(point,ts,i)
+  WHERE user_id=$1 AND trip_id=$2
+), legs AS MATERIALIZED (
+  SELECT a.i, a.gps AS a, b.gps AS b, ST_Distance(a.gps,b.gps) AS metres,
+    round((ST_Distance(a.point,b.point) * 3.6 /
+      extract(epoch FROM b.ts-a.ts))::numeric,2) AS kmh
+  FROM fixes a JOIN fixes b ON b.i=a.i+1
+), snaps AS MATERIALIZED (
+  SELECT f.i, e.id, e.fraction, ST_LineInterpolatePoint(e.geom,e.fraction) AS location,
+    CASE WHEN e.fraction=0 THEN e.source WHEN e.fraction=1 THEN e.target
+         ELSE -f.i END AS vid
+  FROM fixes f
+  CROSS JOIN LATERAL (
+    SELECT id,source,target,geom,ST_LineLocatePoint(geom,f.gps) AS fraction
+    FROM walk_edges
+    WHERE ST_DWithin(geom,f.gps,50)
+    ORDER BY geom <-> f.gps, id LIMIT 1
+  ) e
+  WHERE EXISTS (SELECT FROM legs l WHERE f.i IN (l.i,l.i+1)
+    AND l.kmh >= 1 AND l.kmh < 6 AND l.metres >= 8)
+), candidates AS MATERIALIZED (
+  SELECT l.i, s.vid AS src, t.vid AS dst, s.location AS p, t.location AS q,
+    ST_Expand(ST_Envelope(ST_Collect(l.a,l.b)), greatest(250,l.metres*0.5)) AS bounds,
+    -- pgRouting assigns negative vertex IDs to interior points on an edge.
+    format('SELECT pid,edge_id,fraction FROM (VALUES
+      (%s::bigint,%s::bigint,%L::float8),(%s::bigint,%s::bigint,%L::float8)
+      ) AS pts(pid,edge_id,fraction) WHERE fraction>0 AND fraction<1',
+      s.i,s.id,s.fraction,t.i,t.id,t.fraction) AS points_sql
+  FROM legs l JOIN snaps s ON s.i=l.i JOIN snaps t ON t.i=l.i+1
+  WHERE l.kmh >= 1 AND l.kmh < 6 AND l.metres >= 8
+    AND NOT ST_Equals(s.location,t.location)
+), paths AS (
+  -- Each imported edge joins two consecutive OSM nodes. Include the exact
+  -- projected waypoint at either end rather than drawing the entire edge.
+  SELECT c.i, ST_MakeLine(CASE WHEN r.node=c.src THEN c.p
+    WHEN r.node=c.dst THEN c.q ELSE n.geom END ORDER BY r.seq) AS geom
+  FROM candidates c
+  CROSS JOIN LATERAL pgr_withPointsVia(
     format('SELECT id,source,target,cost FROM walk_edges WHERE geom && %L::geometry',
-      bounds::text), src, dst, false
+      c.bounds::text), c.points_sql, ARRAY[c.src,c.dst], 'b', false, true, true, true
   ) r
-  JOIN walk_edges e ON e.id=r.edge
+  LEFT JOIN walk_nodes n ON n.id=r.node
+  GROUP BY c.i
+), resolved AS (
+  SELECT l.i, CASE WHEN l.kmh < 1 THEN 'stationary'
+    WHEN l.kmh >= 6 THEN 'vehicular'
+    WHEN p.geom IS NOT NULL THEN 'walking' ELSE 'unmatched' END AS kind,
+    coalesce(p.geom,ST_MakeLine(l.a,l.b)) AS geom
+  FROM legs l LEFT JOIN paths p ON p.i=l.i
+    AND ST_Length(p.geom) BETWEEN 1 AND l.metres*3+50
 )
-SELECT COALESCE(reason, CASE WHEN path.geom IS NULL THEN 'disconnected' ELSE 'ok' END) AS status,
-  ST_AsGeoJSON(ST_Transform(path.geom,4326))::json AS route,
-  round(ST_Length(path.geom))::int AS distance_meters,
+SELECT json_agg(json_build_object('kind',kind,
+    'distance_meters',round(ST_Length(geom))::int,
+    'geometry',ST_AsGeoJSON(ST_Transform(geom,4326))::json) ORDER BY i) AS legs,
   (SELECT json_agg(json_build_object('timestamp',ts,
-      'coordinates',(ST_AsGeoJSON(ST_Transform(pt,4326))::json)->'coordinates') ORDER BY ts)
-    FROM unnest(sample_points,sample_times) AS samples(pt,ts)) AS samples
-FROM checked CROSS JOIN path;
+      'coordinates',(ST_AsGeoJSON(ST_Transform(point,4326))::json)->'coordinates')
+      ORDER BY i) FROM fixes) AS samples
+FROM resolved HAVING count(*)>0;
 `;
 
 // Restrict each temporal trip before extracting geometry. The drawn rectangle

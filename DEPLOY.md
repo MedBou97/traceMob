@@ -152,7 +152,7 @@ docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
 
 OpenStreetMap data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL. The study graph includes the Istanbul–Kocaeli corridor and Konya city. It uses OSM node IDs and bidirectional pedestrian links with projected length as cost. The import applies basic highway and access filters. Barrier nodes, conditional restrictions and directional foot restrictions are not modelled. Use for visual comparison only.
 
-The query snaps both endpoints to nodes within 150 m, then runs Dijkstra within the endpoints’ bounding box expanded by 35% of their separation or 1.5 km, whichever is greater. For resource control it skips separations over 30 km. A route outside that search window may exist. If the graph is empty, endpoints are too far away, both snap to one node, or there is no path, the UI displays the samples and reason.
+GPS-guided routing requires pgRouting with `pgr_withPointsVia` (tested on 4.1). The query projects walking fixes onto edges within 50 m and routes consecutive pairs in order. Each search expands the pair’s bounding box by 250 m or half the separation, whichever is greater. It keeps the original GPS segment for non-walking movement, displacements below 8 m, failed snaps, disconnected paths and detours exceeding three times the recorded displacement plus 50 m. The imported graph uses straight edges between consecutive OSM nodes.
 
 ### Application updates
 

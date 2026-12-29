@@ -18,7 +18,7 @@ test('trip routes validate identifiers and are scoped to a person', async t => {
   assert.deepEqual(calls, [['A','42']])
 })
 
-test('pgRouting follows the shortest connected path, retaining the original observations', {
+test('GPS-guided routing follows turns and loops and preserves gaps and other modes', {
   skip: !process.env.TEST_DATABASE_URL
 }, async t => {
   const db = new pg.Client({connectionString:process.env.TEST_DATABASE_URL})
@@ -29,37 +29,53 @@ test('pgRouting follows the shortest connected path, retaining the original obse
   app.register(analyticsRoutes)
   await db.query(`
     BEGIN;
-    CREATE TEMP TABLE walk_nodes (id bigint, geom geometry);
+    CREATE TEMP TABLE walk_nodes (id bigint PRIMARY KEY, geom geometry);
     CREATE TEMP TABLE walk_edges (id bigint, source bigint, target bigint, cost float8, geom geometry);
     INSERT INTO walk_nodes SELECT id, ST_SetSRID(ST_Point(650000+x,4540000+y),32635)
-      FROM (VALUES (1,0,0),(2,0,100),(3,100,100),(4,200,100),(5,500,500)) AS pts(id,x,y);
+      FROM (VALUES (1,0,0),(2,0,100),(3,100,100),(4,100,0)) AS pts(id,x,y);
     CREATE TEMP TABLE v_user_trips AS SELECT 'A' AS user_id, '42' AS trip_id,
-      array_agg(CASE WHEN id=2 THEN ST_Translate(geom, -25, 0) ELSE geom END ORDER BY id) AS sample_points,
-      array_agg(timestamptz '2026-01-01 10:00Z'+id*interval '1 minute' ORDER BY id) AS sample_times
-      FROM walk_nodes WHERE id<=4;
+      array_agg(geom ORDER BY id) AS sample_points,
+      array_agg(timestamptz '2026-01-01 10:00Z'+id*interval '2 minutes' ORDER BY id) AS sample_times
+      FROM walk_nodes;
   `)
   const get = async () => {
     const res = await app.inject('/users/A/trips/42/route')
     assert.equal(res.statusCode, 200, res.body)
     return res.json()
   }
-  assert.equal((await get()).status,'no_network')
+  const raw = await get()
+  assert.deepEqual(raw.legs.map(l=>l.kind), Array(3).fill('unmatched'))
+  // A direct edge from 1 to 4 would skip two observed corners.
   await db.query(`INSERT INTO walk_edges
-    SELECT a.id, a.id,b.id,ST_Distance(a.geom,b.geom), ST_MakeLine(a.geom,b.geom)
-    FROM walk_nodes a, walk_nodes b WHERE (a.id,b.id) IN ((1,2),(3,2),(4,3),(2,5))`)
-  const result = await get()
-  assert.equal(result.status,'ok')
-  assert.equal(result.distance_meters,300)
-  assert.equal(result.samples.length,4)
-  assert.equal(result.route.coordinates.length, 4)
-  assert.deepEqual(result.route.coordinates[0], result.samples[0].coordinates)
-  assert.notDeepEqual(result.route.coordinates[1], result.samples[1].coordinates)
-  assert.deepEqual(result.route.coordinates[3], result.samples[3].coordinates)
+    SELECT row_number() OVER (), a.id,b.id,ST_Distance(a.geom,b.geom),ST_MakeLine(a.geom,b.geom)
+    FROM walk_nodes a, walk_nodes b WHERE (a.id,b.id) IN ((1,2),(3,2),(4,3),(1,4))`)
+  const guided = await get()
+  assert.deepEqual(guided.samples,raw.samples)
+  assert.deepEqual(guided.legs.map(l=>l.kind), Array(3).fill('walking'))
+  assert.deepEqual(guided.legs.map(l=>l.distance_meters),[100,100,100])
+  for (const [i,leg] of guided.legs.entries()) {
+    assert.deepEqual(leg.geometry.coordinates,[raw.samples[i].coordinates,raw.samples[i+1].coordinates])
+  }
   await db.query('UPDATE v_user_trips SET sample_points[4]=sample_points[1]')
-  assert.equal((await get()).status, 'same_node')
-  await db.query('UPDATE v_user_trips SET sample_points[4]=(SELECT geom FROM walk_nodes WHERE id=4)')
-  await db.query('DELETE FROM walk_edges WHERE id IN (2,4)')
-  assert.equal((await get()).status,'disconnected')
-  await db.query('DELETE FROM walk_nodes WHERE id>1')
-  assert.equal((await get()).status,'outside_network')
+  const loop = await get()
+  assert.equal(loop.legs[2].distance_meters,200)
+  assert.equal(loop.legs[2].geometry.coordinates.length,3)
+  assert.deepEqual(loop.legs[2].geometry.coordinates.at(-1),loop.samples[0].coordinates)
+
+  // Interior points on a single edge should not add trips to either vertex.
+  await db.query(`UPDATE v_user_trips SET sample_points=ARRAY[
+    ST_Translate(sample_points[1],2,20),ST_Translate(sample_points[1],2,80),
+    ST_Translate(sample_points[1],2,81),ST_Translate(sample_points[1],500,81)]`)
+  const mixed = await get()
+  assert.deepEqual(mixed.legs.map(l=>l.kind),['walking','stationary','vehicular'])
+  assert.equal(mixed.legs[0].distance_meters,60)
+  assert.notDeepEqual(mixed.legs[0].geometry.coordinates[0],mixed.samples[0].coordinates)
+  assert.deepEqual(mixed.legs[2].geometry.coordinates,mixed.samples.slice(2).map(s=>s.coordinates))
+
+  await db.query(`DELETE FROM walk_edges WHERE (source=3 AND target=2)
+      OR (source=1 AND target=4);
+    UPDATE v_user_trips SET sample_points[2]=ST_Translate(sample_points[1],98,0)`)
+  const gap = await get()
+  assert.equal(gap.legs[0].kind,'unmatched')
+  assert.deepEqual(gap.legs[0].geometry.coordinates,gap.samples.slice(0,2).map(s=>s.coordinates))
 })

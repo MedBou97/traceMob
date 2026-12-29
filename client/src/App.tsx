@@ -1,6 +1,6 @@
 import { TrajectoryAnalysis } from './TrajectoryAnalysis'
-import { RouteLegend, RouteStatus, type TripRoute } from './TripRoute'
-import { routeFeatures } from './routeFeatures'
+import { RouteLegend, RouteStatus } from './TripRoute'
+import { routeFeatures, type TripRoute } from './routeFeatures'
 import { TripDates } from './TripDates'
 import { emptyRange, tripQuery, type TripBounds } from './tripQuery'
 import { api, ApiError } from './api'
